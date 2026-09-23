@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name:       قیمت‌گذاری بر اساس درگاه پرداخت (Custom Price per Gateway)
- * Description:       تغییر مبلغ محصولات بر اساس درگاه پرداخت انتخاب‌شده؛ قوانین کلی و اختصاصی هر محصول (سازگار با محصولات متغیر)، رند کردن مبالغ، شورت‌کد کارت قیمت و نمایش مبلغ کل سفارش کنار عنوان درگاه در صفحه پرداخت.
- * Version:           1.0.0
+ * Description:       تغییر مبلغ محصولات بر اساس درگاه پرداخت انتخاب‌شده؛ قوانین کلی و اختصاصی هر محصول (سازگار با محصولات متغیر)، رند کردن مبالغ، شورت‌کد کارت قیمت و نمایش مبلغ کل سفارش کنار عنوان درگاه در صفحه پرداخت (کلاسیک و بلوک تسویه‌حساب).
+ * Version:           1.1.0
  * Author:            mohammadZx
  * Text Domain:       custom-price-per-gateway
  * Requires at least: 5.8
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CPG_VERSION', '1.0.0' );
+define( 'CPG_VERSION', '1.1.0' );
 define( 'CPG_FILE', __FILE__ );
 define( 'CPG_PATH', plugin_dir_path( __FILE__ ) );
 define( 'CPG_URL', plugin_dir_url( __FILE__ ) );
@@ -25,21 +25,20 @@ define( 'CPG_URL', plugin_dir_url( __FILE__ ) );
 require_once CPG_PATH . 'includes/class-cpg-rules.php';
 require_once CPG_PATH . 'includes/class-cpg-gateways.php';
 require_once CPG_PATH . 'includes/class-cpg-checkout.php';
+require_once CPG_PATH . 'includes/class-cpg-blocks.php';
 require_once CPG_PATH . 'includes/class-cpg-shortcodes.php';
 require_once CPG_PATH . 'includes/class-cpg-admin.php';
 require_once CPG_PATH . 'includes/class-cpg-product-admin.php';
 
 /**
- * Declare compatibility with WooCommerce features.
- * The classic (shortcode) checkout is required; the block checkout does not
- * re-calculate totals when the payment method changes.
+ * Declare compatibility with WooCommerce features (HPOS and the Cart/Checkout blocks).
  */
 add_action(
 	'before_woocommerce_init',
 	function () {
 		if ( class_exists( '\Automattic\WooCommerce\Utilities\FeaturesUtil' ) ) {
 			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', CPG_FILE, true );
-			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', CPG_FILE, false );
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', CPG_FILE, true );
 		}
 	}
 );
@@ -59,6 +58,7 @@ function cpg_init() {
 	}
 
 	CPG_Checkout::instance();
+	CPG_Blocks::instance();
 	CPG_Shortcodes::instance();
 
 	if ( is_admin() ) {

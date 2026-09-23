@@ -204,20 +204,6 @@ class CPG_Admin {
 		if ( isset( $messages[ $code ] ) ) {
 			printf( '<div class="notice notice-%1$s is-dismissible"><p>%2$s</p></div>', esc_attr( $messages[ $code ][0] ), esc_html( $messages[ $code ][1] ) );
 		}
-
-		if ( $this->is_block_checkout() ) {
-			echo '<div class="notice notice-warning"><p>' . esc_html__( 'صفحه تسویه‌حساب شما از بلوک «تسویه‌حساب» استفاده می‌کند. این افزونه با تسویه‌حساب کلاسیک کار می‌کند؛ محتوای صفحه تسویه‌حساب را با شورت‌کد [woocommerce_checkout] جایگزین کنید.', 'custom-price-per-gateway' ) . '</p></div>';
-		}
-	}
-
-	/**
-	 * Whether the checkout page uses the checkout block.
-	 *
-	 * @return bool
-	 */
-	private function is_block_checkout() {
-		$page_id = wc_get_page_id( 'checkout' );
-		return $page_id > 0 && function_exists( 'has_block' ) && has_block( 'woocommerce/checkout', $page_id );
 	}
 
 	/**
@@ -695,6 +681,7 @@ class CPG_Admin {
 				<li><?php esc_html_e( 'در غیر این صورت قیمت عادی محصول.', 'custom-price-per-gateway' ); ?></li>
 			</ol>
 			<p><?php esc_html_e( 'تغییر قیمت فقط در صفحه تسویه‌حساب (بعد از انتخاب درگاه) اعمال می‌شود؛ در سبد خرید قیمت عادی نمایش داده می‌شود. با عوض کردن درگاه، جدول سفارش و مبلغ کل خودکار به‌روزرسانی می‌شود.', 'custom-price-per-gateway' ); ?></p>
+			<p><?php esc_html_e( 'هم تسویه‌حساب کلاسیک (شورت‌کد [woocommerce_checkout]) و هم بلوک «تسویه‌حساب» ووکامرس پشتیبانی می‌شوند. در حالت بلوکی فقط درگاه‌هایی نمایش داده می‌شوند که خودشان از بلوک تسویه‌حساب پشتیبانی کنند (این به افزونه درگاه بستگی دارد).', 'custom-price-per-gateway' ); ?></p>
 		</div>
 		<?php
 	}

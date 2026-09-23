@@ -44,6 +44,13 @@ class CPG_Checkout {
 	private $forced_gateway = null;
 
 	/**
+	 * Gateway sent with the current Store API request (block checkout), if any.
+	 *
+	 * @var string|null
+	 */
+	private $request_gateway = null;
+
+	/**
 	 * Simulated order totals keyed by gateway id.
 	 *
 	 * @var array|null
@@ -76,7 +83,7 @@ class CPG_Checkout {
 		add_action( 'woocommerce_before_calculate_totals', array( $this, 'apply_cart_prices' ), 1000 );
 		add_filter( 'woocommerce_gateway_title', array( $this, 'filter_gateway_title' ), 20, 2 );
 		add_action( 'wp_enqueue_scripts', array( $this, 'enqueue' ) );
-		add_action( 'woocommerce_checkout_create_order_line_item', array( $this, 'add_line_item_meta' ), 10, 3 );
+		add_action( 'woocommerce_checkout_create_order_line_item', array( $this, 'add_line_item_meta' ), 10, 4 );
 		add_action( 'woocommerce_checkout_create_order', array( $this, 'add_order_meta' ), 10, 1 );
 		add_action( 'woocommerce_admin_order_data_after_billing_address', array( $this, 'admin_order_info' ) );
 		add_action( 'wp', array( $this, 'maybe_reset_session_totals' ), 20 );
@@ -87,11 +94,11 @@ class CPG_Checkout {
 	 * ------------------------------------------------------------------ */
 
 	/**
-	 * Whether the checkout page uses the block checkout (not supported).
+	 * Whether the checkout page uses the Checkout block.
 	 *
 	 * @return bool
 	 */
-	private function is_block_checkout() {
+	public function is_block_checkout() {
 		if ( class_exists( '\Automattic\WooCommerce\Blocks\Utils\CartCheckoutUtils' ) && method_exists( '\Automattic\WooCommerce\Blocks\Utils\CartCheckoutUtils', 'is_checkout_block_default' ) ) {
 			return \Automattic\WooCommerce\Blocks\Utils\CartCheckoutUtils::is_checkout_block_default();
 		}
@@ -111,23 +118,28 @@ class CPG_Checkout {
 
 	/**
 	 * Whether gateway prices must be applied to the cart right now.
-	 * Only the checkout (page render, order review refresh and order processing) uses gateway prices;
-	 * the cart page and mini cart keep the normal prices because no gateway is chosen there.
+	 * Only the checkout (page render, order review refresh, Store API requests of the Checkout block and
+	 * order processing) uses gateway prices; the cart page and mini cart keep the normal prices because
+	 * no gateway is chosen there.
 	 *
 	 * @return bool
 	 */
 	public function is_pricing_context() {
-		if ( null !== $this->forced_gateway ) {
+		if ( null !== $this->forced_gateway || null !== $this->request_gateway ) {
 			return true;
 		}
 
 		$context = false;
 		if ( is_admin() && ! wp_doing_ajax() ) {
 			$context = false;
-		} elseif ( defined( 'WOOCOMMERCE_CHECKOUT' ) && WOOCOMMERCE_CHECKOUT && ! $this->is_rest_request() ) {
+		} elseif ( $this->is_rest_request() ) {
+			// Store API requests sent by the Checkout block carry this header (see blocks-checkout.js).
+			$context = $this->has_checkout_header();
+		} elseif ( defined( 'WOOCOMMERCE_CHECKOUT' ) && WOOCOMMERCE_CHECKOUT ) {
 			// update_order_review and checkout processing (classic checkout).
 			$context = true;
-		} elseif ( did_action( 'wp' ) && is_checkout() && ! is_wc_endpoint_url() && ! $this->is_block_checkout() ) {
+		} elseif ( did_action( 'wp' ) && is_checkout() && ! is_wc_endpoint_url() ) {
+			// Checkout page render (classic, or the cart data preloaded by the Checkout block).
 			$context = true;
 		}
 
@@ -146,6 +158,24 @@ class CPG_Checkout {
 	 */
 	private function is_rest_request() {
 		return defined( 'REST_REQUEST' ) && REST_REQUEST;
+	}
+
+	/**
+	 * Whether the request was sent from the Checkout block (header added by blocks-checkout.js).
+	 *
+	 * @return bool
+	 */
+	private function has_checkout_header() {
+		return isset( $_SERVER['HTTP_X_CPG_CHECKOUT'] ) && '1' === sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_CPG_CHECKOUT'] ) );
+	}
+
+	/**
+	 * Price the cart for this gateway for the rest of the request (Store API checkout requests).
+	 *
+	 * @param string $gateway_id Gateway id ('' = no gateway, normal prices).
+	 */
+	public function set_request_gateway( $gateway_id ) {
+		$this->request_gateway = (string) $gateway_id;
 	}
 
 	/**
@@ -182,6 +212,9 @@ class CPG_Checkout {
 		if ( null !== $this->forced_gateway ) {
 			return $this->forced_gateway;
 		}
+		if ( null !== $this->request_gateway ) {
+			return $this->request_gateway;
+		}
 		$chosen = ( WC()->session ) ? (string) WC()->session->get( 'chosen_payment_method', '' ) : '';
 		if ( '' !== $chosen ) {
 			return $chosen;
@@ -209,6 +242,10 @@ class CPG_Checkout {
 		$in_context    = $this->is_pricing_context();
 		$gateway       = $in_context ? $this->current_gateway() : '';
 		$this->applied = array();
+		if ( ! $this->simulating ) {
+			// The cart changed: totals simulated for other gateways are stale.
+			$this->totals = null;
+		}
 
 		foreach ( $cart->get_cart() as $key => $item ) {
 			if ( empty( $item['data'] ) || ! $item['data'] instanceof WC_Product ) {
@@ -322,32 +359,70 @@ class CPG_Checkout {
 		if ( $this->simulating || ! $this->is_title_context() ) {
 			return $title;
 		}
+		$label = $this->gateway_total_label( (string) $gateway_id, true );
+		return null === $label ? $title : $title . ' <span class="cpg-gateway-total">' . $label . '</span>';
+	}
+
+	/**
+	 * Text shown next to a gateway title, e.g. "مبلغ کل سفارش (1,150,000 تومان)".
+	 *
+	 * @param string $gateway_id Gateway id.
+	 * @param bool   $html       HTML (classic checkout) or plain text (Checkout block).
+	 * @return string|null Null when nothing should be shown for this gateway.
+	 */
+	private function gateway_total_label( $gateway_id, $html ) {
 		$mode = CPG_Rules::get_settings( 'checkout_title_mode' );
 		if ( 'off' === $mode || ! WC()->cart || WC()->cart->is_empty() ) {
-			return $title;
+			return null;
 		}
 		if ( 'selected' === $mode && $gateway_id !== $this->current_gateway() ) {
-			return $title;
+			return null;
 		}
 		$rule_names = $this->cart_rules_for( $gateway_id );
 		if ( ! $rule_names ) {
-			return $title;
+			return null;
 		}
 		$total = $this->get_total_for( $gateway_id );
 		if ( null === $total ) {
-			return $title;
+			return null;
 		}
 
 		$format = (string) CPG_Rules::get_settings( 'checkout_title_format' );
-		$text   = strtr(
-			esc_html( $format ),
+		if ( $html ) {
+			return strtr(
+				esc_html( $format ),
+				array(
+					'{total}' => wc_price( $total ),
+					'{rule}'  => esc_html( implode( '، ', $rule_names ) ),
+				)
+			);
+		}
+		return strtr(
+			$format,
 			array(
-				'{total}' => wc_price( $total ),
-				'{rule}'  => esc_html( implode( '، ', $rule_names ) ),
+				'{total}' => html_entity_decode( wp_strip_all_tags( wc_price( $total ) ), ENT_QUOTES, 'UTF-8' ),
+				'{rule}'  => implode( '، ', $rule_names ),
 			)
 		);
+	}
 
-		return $title . ' <span class="cpg-gateway-total">' . $text . '</span>';
+	/**
+	 * Plain-text labels for every available gateway (used by the Checkout block).
+	 *
+	 * @return array gateway id => text
+	 */
+	public function gateway_labels() {
+		$labels = array();
+		if ( $this->simulating || ! WC()->payment_gateways() ) {
+			return $labels;
+		}
+		foreach ( array_keys( WC()->payment_gateways()->get_available_payment_gateways() ) as $gateway_id ) {
+			$label = $this->gateway_total_label( (string) $gateway_id, false );
+			if ( null !== $label ) {
+				$labels[ (string) $gateway_id ] = $label;
+			}
+		}
+		return $labels;
 	}
 
 	/**
@@ -424,7 +499,7 @@ class CPG_Checkout {
 	 *
 	 * @return bool
 	 */
-	private function has_any_rules() {
+	public function has_any_rules() {
 		foreach ( CPG_Rules::get_global_rules() as $rule ) {
 			if ( $rule['enabled'] ) {
 				return true;
@@ -443,8 +518,14 @@ class CPG_Checkout {
 	 * @param WC_Order_Item_Product $item          Item.
 	 * @param string                $cart_item_key Cart item key.
 	 * @param array                 $values        Cart item.
+	 * @param WC_Order              $order         Order.
 	 */
-	public function add_line_item_meta( $item, $cart_item_key, $values ) {
+	public function add_line_item_meta( $item, $cart_item_key, $values, $order = null ) {
+		// Block checkout draft orders only rebuild coupon lines when the coupon codes change; the
+		// discount amounts depend on the gateway prices, so force a rebuild whenever items are rebuilt.
+		if ( $order instanceof WC_Order && $order->get_meta( '_coupons_hash' ) ) {
+			$order->delete_meta_data( '_coupons_hash' );
+		}
 		if ( empty( $this->applied[ $cart_item_key ] ) ) {
 			return;
 		}
@@ -461,7 +542,11 @@ class CPG_Checkout {
 	 * @param WC_Order $order Order.
 	 */
 	public function add_order_meta( $order ) {
+		if ( ! $order instanceof WC_Order ) {
+			return;
+		}
 		if ( ! $this->applied ) {
+			$order->delete_meta_data( '_cpg_applied_rules' );
 			return;
 		}
 		$names = array();

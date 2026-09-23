@@ -128,3 +128,16 @@
 	font-weight: 600;
 	color: #0a7c3e;
 }
+
+/* Checkout block: total on its own line under the gateway title */
+.wc-block-checkout__payment-method .wc-block-components-radio-control__label-group {
+	flex-wrap: wrap;
+}
+
+.wc-block-components-radio-control__label-group .cpg-gateway-total {
+	display: block;
+	flex: 0 0 100%;
+	width: 100%;
+	margin: 4px 0 0;
+	font-size: 0.875em;
+}
