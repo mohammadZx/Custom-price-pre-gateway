@@ -1,0 +1,8 @@
+START2
+ADDED '28ea29d3825668dd6ce7b5d00b306445' count=1
+BEFORE #1 chosen=WC_ZPal mem=108003328
+BEFORE #2 chosen=cod mem=108003328
+TOTAL 35000 chosen=cod calcs=2
+GATEWAYS 
+HTML 18574 zpal=no cod=no
+CLEANED option exists=no

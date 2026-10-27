@@ -97,13 +97,21 @@ class CPG_Checkout {
 	private function __construct() {
 		add_action( 'woocommerce_before_calculate_totals', array( $this, 'apply_cart_prices' ), 1000 );
 		add_action( 'woocommerce_after_calculate_totals', array( $this, 'remember_purchase_total' ), 1000 );
-		add_filter( 'woocommerce_available_payment_gateways', array( $this, 'filter_available_gateways' ), 1000 );
+		// Register late so title-rewriting gateways (e.g. SnappPay) run before we hide anything.
+		add_action( 'woocommerce_init', array( $this, 'register_gateway_visibility_filter' ), 1000 );
 		add_filter( 'woocommerce_gateway_title', array( $this, 'filter_gateway_title' ), 20, 2 );
 		add_action( 'wp_enqueue_scripts', array( $this, 'enqueue' ) );
 		add_action( 'woocommerce_checkout_create_order_line_item', array( $this, 'add_line_item_meta' ), 10, 3 );
 		add_action( 'woocommerce_checkout_create_order', array( $this, 'add_order_meta' ), 10, 1 );
 		add_action( 'woocommerce_admin_order_data_after_billing_address', array( $this, 'admin_order_info' ) );
 		add_action( 'wp', array( $this, 'maybe_reset_session_totals' ), 20 );
+	}
+
+	/**
+	 * Hook gateway visibility after other plugins have registered their filters.
+	 */
+	public function register_gateway_visibility_filter() {
+		add_filter( 'woocommerce_available_payment_gateways', array( $this, 'filter_available_gateways' ), PHP_INT_MAX );
 	}
 
 	/* --------------------------------------------------------------------
@@ -351,7 +359,52 @@ class CPG_Checkout {
 	}
 
 	/**
+	 * Whether the current request is one where payment methods are chosen or charged.
+	 *
+	 * @return bool
+	 */
+	private function is_gateway_visibility_context() {
+		if ( is_admin() && ! wp_doing_ajax() ) {
+			return false;
+		}
+		if ( defined( 'WOOCOMMERCE_CHECKOUT' ) && WOOCOMMERCE_CHECKOUT ) {
+			return true;
+		}
+		$wc_ajax = $this->wc_ajax_action();
+		if ( in_array( $wc_ajax, array( 'update_order_review', 'checkout' ), true ) ) {
+			return true;
+		}
+		if ( function_exists( 'is_checkout' ) && did_action( 'wp' ) && is_checkout() ) {
+			return true;
+		}
+		if ( function_exists( 'is_wc_endpoint_url' ) && is_wc_endpoint_url( 'order-pay' ) ) {
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Whether any gateway has a minimum purchase amount configured.
+	 *
+	 * @return bool
+	 */
+	private function has_gateway_min_amounts() {
+		$amounts = CPG_Rules::get_settings( 'gateway_min_amounts' );
+		if ( ! is_array( $amounts ) || ! $amounts ) {
+			return false;
+		}
+		foreach ( $amounts as $amount ) {
+			if ( '' !== (string) $amount && (float) $amount > 0 ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Hide gateways whose minimum purchase amount is not reached.
+	 * Runs last on the available-gateways filter so other plugins can safely
+	 * touch their gateway object before we remove it.
 	 *
 	 * @param array $gateways Available gateways.
 	 * @return array
@@ -360,7 +413,7 @@ class CPG_Checkout {
 		if ( $this->filtering_gateways || ! is_array( $gateways ) || ! $gateways ) {
 			return $gateways;
 		}
-		if ( is_admin() && ! wp_doing_ajax() ) {
+		if ( ! $this->has_gateway_min_amounts() || ! $this->is_gateway_visibility_context() ) {
 			return $gateways;
 		}
 
@@ -371,6 +424,9 @@ class CPG_Checkout {
 				return $gateways;
 			}
 			foreach ( $gateways as $gateway_id => $gateway ) {
+				if ( ! is_object( $gateway ) ) {
+					continue;
+				}
 				if ( ! $this->gateway_meets_minimum( (string) $gateway_id, $amount ) ) {
 					unset( $gateways[ $gateway_id ] );
 				}
