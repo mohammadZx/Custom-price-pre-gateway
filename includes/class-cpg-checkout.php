@@ -58,6 +58,28 @@ class CPG_Checkout {
 	private $simulating = false;
 
 	/**
+	 * Order total without this plugin's gateway price changes.
+	 * Used as the purchase amount for gateway visibility.
+	 *
+	 * @var float|null
+	 */
+	private $purchase_total = null;
+
+	/**
+	 * Whether available gateways are being filtered (re-entry guard).
+	 *
+	 * @var bool
+	 */
+	private $filtering_gateways = false;
+
+	/**
+	 * Whether the chosen gateway is being replaced because it is below its minimum.
+	 *
+	 * @var bool
+	 */
+	private $switching_gateway = false;
+
+	/**
 	 * Get instance.
 	 *
 	 * @return CPG_Checkout
@@ -74,6 +96,8 @@ class CPG_Checkout {
 	 */
 	private function __construct() {
 		add_action( 'woocommerce_before_calculate_totals', array( $this, 'apply_cart_prices' ), 1000 );
+		add_action( 'woocommerce_after_calculate_totals', array( $this, 'remember_purchase_total' ), 1000 );
+		add_filter( 'woocommerce_available_payment_gateways', array( $this, 'filter_available_gateways' ), 1000 );
 		add_filter( 'woocommerce_gateway_title', array( $this, 'filter_gateway_title' ), 20, 2 );
 		add_action( 'wp_enqueue_scripts', array( $this, 'enqueue' ) );
 		add_action( 'woocommerce_checkout_create_order_line_item', array( $this, 'add_line_item_meta' ), 10, 3 );
@@ -183,13 +207,178 @@ class CPG_Checkout {
 			return $this->forced_gateway;
 		}
 		$chosen = ( WC()->session ) ? (string) WC()->session->get( 'chosen_payment_method', '' ) : '';
+		if ( '' !== $chosen && $this->gateway_meets_minimum( $chosen ) ) {
+			return $chosen;
+		}
+		// Nothing allowed is chosen yet: WooCommerce pre-selects the first gateway in the list.
+		// Skip gateways that are below their minimum purchase amount.
+		if ( null !== $this->purchase_total ) {
+			foreach ( CPG_Gateways::enabled_ids() as $gateway_id ) {
+				if ( $this->gateway_meets_minimum( $gateway_id ) ) {
+					return (string) $gateway_id;
+				}
+			}
+			return '';
+		}
 		if ( '' !== $chosen ) {
 			return $chosen;
 		}
-		// Nothing chosen yet: WooCommerce pre-selects the first gateway in the list.
-		// (The checkout script refreshes the totals with the real selection right after load.)
 		$enabled = CPG_Gateways::enabled_ids();
 		return $enabled ? (string) $enabled[0] : '';
+	}
+
+	/**
+	 * Whether a gateway may be shown for the given purchase amount.
+	 * No minimum (or an unknown amount) keeps the gateway on its default rules.
+	 *
+	 * @param string     $gateway_id Gateway id.
+	 * @param float|null $amount     Purchase amount. Null uses the remembered total.
+	 * @return bool
+	 */
+	private function gateway_meets_minimum( $gateway_id, $amount = null ) {
+		$min = CPG_Rules::gateway_min_amount( $gateway_id );
+		if ( $min <= 0 ) {
+			return true;
+		}
+		if ( null === $amount ) {
+			$amount = $this->purchase_total;
+		}
+		if ( null === $amount ) {
+			return true;
+		}
+		return (float) wc_format_decimal( $amount ) >= (float) wc_format_decimal( $min );
+	}
+
+	/**
+	 * Purchase amount used to decide gateway visibility.
+	 *
+	 * @return float|null Null when there is no cart/order to judge yet.
+	 */
+	private function amount_for_gateway_visibility() {
+		if ( function_exists( 'is_wc_endpoint_url' ) && is_wc_endpoint_url( 'order-pay' ) ) {
+			$order_id = absint( get_query_var( 'order-pay' ) );
+			$order    = $order_id ? wc_get_order( $order_id ) : false;
+			if ( $order instanceof WC_Order ) {
+				return (float) $order->get_total();
+			}
+		}
+		if ( ! WC()->cart || WC()->cart->is_empty() ) {
+			return null;
+		}
+		if ( null !== $this->purchase_total ) {
+			return (float) $this->purchase_total;
+		}
+		$total = (float) WC()->cart->get_total( 'edit' );
+		// Totals are not ready yet; hiding now would drop every limited gateway.
+		if ( $total <= 0 ) {
+			return null;
+		}
+		return $total;
+	}
+
+	/**
+	 * Remember the order total as it would be without gateway price rules.
+	 *
+	 * @param WC_Cart $cart Cart.
+	 */
+	public function remember_purchase_total( $cart ) {
+		if ( ! $cart instanceof WC_Cart ) {
+			return;
+		}
+
+		$total            = (float) $cart->get_total( 'edit' );
+		$applied_subtotal = 0.0;
+		$base_subtotal    = 0.0;
+
+		foreach ( $cart->get_cart() as $item ) {
+			if ( empty( $item['data'] ) || ! $item['data'] instanceof WC_Product ) {
+				continue;
+			}
+			$product = $item['data'];
+			$qty     = isset( $item['quantity'] ) ? (float) $item['quantity'] : 0.0;
+			$oid     = spl_object_id( $product );
+			$applied = (float) $product->get_price( 'edit' );
+			$base    = $applied;
+			if ( isset( $this->states[ $oid ] ) && $this->states[ $oid ]['product_id'] === $product->get_id() ) {
+				$base    = (float) $this->states[ $oid ]['base'];
+				$applied = (float) $this->states[ $oid ]['applied'];
+			}
+			$applied_subtotal += $applied * $qty;
+			$base_subtotal    += $base * $qty;
+		}
+
+		if ( $applied_subtotal > 0 && abs( $applied_subtotal - $base_subtotal ) > 0.0000001 ) {
+			$shipping = (float) $cart->get_shipping_total() + (float) $cart->get_shipping_tax();
+			$fees     = (float) $cart->get_fee_total() + (float) $cart->get_fee_tax();
+			$products = $total - $shipping - $fees;
+			$this->purchase_total = max( 0, ( $products * ( $base_subtotal / $applied_subtotal ) ) + $shipping + $fees );
+		} else {
+			$this->purchase_total = max( 0, $total );
+		}
+
+		$this->maybe_switch_hidden_gateway();
+	}
+
+	/**
+	 * If the session gateway is below its minimum, calculate again with an allowed one
+	 * so the order review matches the gateways the customer can actually pick.
+	 */
+	private function maybe_switch_hidden_gateway() {
+		if ( $this->simulating || $this->switching_gateway || null === $this->purchase_total || ! $this->is_pricing_context() ) {
+			return;
+		}
+		if ( ! WC()->session || ! WC()->cart ) {
+			return;
+		}
+
+		$chosen = (string) WC()->session->get( 'chosen_payment_method', '' );
+		if ( '' === $chosen || $this->gateway_meets_minimum( $chosen ) ) {
+			return;
+		}
+
+		$fallback = '';
+		foreach ( CPG_Gateways::enabled_ids() as $gateway_id ) {
+			if ( $this->gateway_meets_minimum( $gateway_id ) ) {
+				$fallback = (string) $gateway_id;
+				break;
+			}
+		}
+
+		$this->switching_gateway = true;
+		WC()->session->set( 'chosen_payment_method', $fallback );
+		WC()->cart->calculate_totals();
+		$this->switching_gateway = false;
+	}
+
+	/**
+	 * Hide gateways whose minimum purchase amount is not reached.
+	 *
+	 * @param array $gateways Available gateways.
+	 * @return array
+	 */
+	public function filter_available_gateways( $gateways ) {
+		if ( $this->filtering_gateways || ! is_array( $gateways ) || ! $gateways ) {
+			return $gateways;
+		}
+		if ( is_admin() && ! wp_doing_ajax() ) {
+			return $gateways;
+		}
+
+		$this->filtering_gateways = true;
+		try {
+			$amount = $this->amount_for_gateway_visibility();
+			if ( null === $amount ) {
+				return $gateways;
+			}
+			foreach ( $gateways as $gateway_id => $gateway ) {
+				if ( ! $this->gateway_meets_minimum( (string) $gateway_id, $amount ) ) {
+					unset( $gateways[ $gateway_id ] );
+				}
+			}
+			return $gateways;
+		} finally {
+			$this->filtering_gateways = false;
+		}
 	}
 
 	/* --------------------------------------------------------------------
@@ -457,24 +646,54 @@ class CPG_Checkout {
 	 * @return array|null Applied rule data, or null when no rule changes the price.
 	 */
 	public function apply_product_price( $product, $gateway_id ) {
-		if ( ! $product instanceof WC_Product || '' === (string) $gateway_id ) {
+		if ( ! $product instanceof WC_Product ) {
 			return null;
 		}
-		$base = $product->get_price( 'edit' );
+		$applied = $this->gateway_amount( $product, $gateway_id, $product->get_price( 'edit' ) );
+		if ( $applied ) {
+			$product->set_price( $applied['price'] );
+		}
+		return $applied;
+	}
+
+	/**
+	 * Gateway-adjusted value of an arbitrary amount of a product (e.g. a reservation deposit).
+	 *
+	 * @param WC_Product $product    Product or variation.
+	 * @param string     $gateway_id Gateway id.
+	 * @param mixed      $amount     Amount to adjust.
+	 * @return array|null Applied rule data, or null when no rule changes the amount.
+	 */
+	public function gateway_amount( $product, $gateway_id, $amount ) {
+		if ( ! $product instanceof WC_Product || '' === (string) $gateway_id || '' === (string) $amount ) {
+			return null;
+		}
 		$rule = CPG_Rules::get_rule_for( $product, (string) $gateway_id );
-		if ( ! $rule || '' === (string) $base ) {
+		if ( ! $rule ) {
 			return null;
 		}
-		$price = CPG_Rules::calculate( $rule, $product, (float) $base );
-		if ( null === $price ) {
-			return null;
+		$amount = (float) $amount;
+
+		if ( 'fixed_price' === $rule['type'] ) {
+			// A fixed price replaces the full product price, so a partial amount is scaled by the same ratio.
+			$base = (float) $product->get_price( 'edit' );
+			$full = $base > 0 ? CPG_Rules::calculate( $rule, $product, $base ) : null;
+			if ( null === $full ) {
+				return null;
+			}
+			$price = (float) wc_format_decimal( $amount * $full / $base, wc_get_price_decimals() );
+		} else {
+			$price = CPG_Rules::calculate( $rule, $product, $amount );
+			if ( null === $price ) {
+				return null;
+			}
 		}
-		$product->set_price( $price );
+
 		return array(
 			'rule_id'   => (int) $rule['id'],
 			'rule_name' => $rule['name'],
 			'gateway'   => (string) $gateway_id,
-			'base'      => (float) $base,
+			'base'      => $amount,
 			'price'     => (float) $price,
 		);
 	}

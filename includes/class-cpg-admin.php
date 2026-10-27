@@ -633,6 +633,25 @@ class CPG_Admin {
 				</tr>
 			</table>
 
+			<h2><?php esc_html_e( 'شرایط نمایش درگاه', 'custom-price-per-gateway' ); ?></h2>
+			<p class="description"><?php esc_html_e( 'برای هر درگاه می‌توانید حداقل مبلغ خرید تعیین کنید. درگاه فقط وقتی در تسویه‌حساب نشان داده می‌شود که مبلغ سفارش — با قیمت عادی محصولات و با احتساب تخفیف، حمل‌ونقل و مالیات — حداقل به این مقدار برسد. تغییر قیمت خود این افزونه در این مقایسه حساب نمی‌شود تا نمایش درگاه با عوض شدن روش پرداخت جابه‌جا نشود. خالی = نمایش طبق قوانین پیش‌فرض ووکامرس.', 'custom-price-per-gateway' ); ?></p>
+			<table class="form-table" role="presentation">
+				<?php
+				$mins = is_array( $settings['gateway_min_amounts'] ) ? $settings['gateway_min_amounts'] : array();
+				foreach ( CPG_Gateways::all() as $gateway_id => $gateway ) :
+					$min_value = isset( $mins[ $gateway_id ] ) ? (string) $mins[ $gateway_id ] : '';
+					?>
+					<tr>
+						<th scope="row"><label for="cpg-min-<?php echo esc_attr( $gateway_id ); ?>"><?php echo esc_html( CPG_Gateways::admin_label( $gateway ) ); ?></label></th>
+						<td>
+							<input type="text" inputmode="decimal" id="cpg-min-<?php echo esc_attr( $gateway_id ); ?>" class="regular-text" name="cpg[gateway_min_amounts][<?php echo esc_attr( $gateway_id ); ?>]" value="<?php echo esc_attr( '' !== $min_value ? wc_format_localized_decimal( $min_value ) : '' ); ?>" placeholder="<?php esc_attr_e( 'مثلا 7000000', 'custom-price-per-gateway' ); ?>" />
+							<span class="cpg-amount-unit"><?php echo wp_kses_post( get_woocommerce_currency_symbol() ); ?></span>
+							<p class="description"><?php esc_html_e( 'حداقل مبلغ خرید برای نمایش این درگاه. خالی بگذارید تا همیشه (طبق تنظیم خود درگاه) نمایش داده شود.', 'custom-price-per-gateway' ); ?></p>
+						</td>
+					</tr>
+				<?php endforeach; ?>
+			</table>
+
 			<h2><?php esc_html_e( 'کارت قیمت', 'custom-price-per-gateway' ); ?></h2>
 			<table class="form-table" role="presentation">
 				<tr>
@@ -695,6 +714,8 @@ class CPG_Admin {
 				<li><?php esc_html_e( 'در غیر این صورت قیمت عادی محصول.', 'custom-price-per-gateway' ); ?></li>
 			</ol>
 			<p><?php esc_html_e( 'تغییر قیمت فقط در صفحه تسویه‌حساب (بعد از انتخاب درگاه) اعمال می‌شود؛ در سبد خرید قیمت عادی نمایش داده می‌شود. با عوض کردن درگاه، جدول سفارش و مبلغ کل خودکار به‌روزرسانی می‌شود.', 'custom-price-per-gateway' ); ?></p>
+			<h2><?php esc_html_e( 'نمایش مشروط درگاه', 'custom-price-per-gateway' ); ?></h2>
+			<p><?php esc_html_e( 'در تب تنظیمات، بخش «شرایط نمایش درگاه»، برای هر درگاه یک حداقل مبلغ خرید می‌توان گذاشت. مثلاً اگر ۷۰۰۰۰۰۰ وارد شود، آن درگاه فقط برای سفارش‌های حداقل هفت میلیون تومان نمایش داده می‌شود. خالی بودن فیلد یعنی درگاه مثل قبل، طبق قوانین خود ووکامرس، نمایش داده شود.', 'custom-price-per-gateway' ); ?></p>
 		</div>
 		<?php
 	}
@@ -850,6 +871,33 @@ class CPG_Admin {
 			}
 		}
 		$settings['gateway_logos'] = $logos;
+
+		$posted_mins = ( ! empty( $raw['gateway_min_amounts'] ) && is_array( $raw['gateway_min_amounts'] ) ) ? $raw['gateway_min_amounts'] : array();
+		$known_ids   = array_map( 'strval', array_keys( CPG_Gateways::all() ) );
+		$mins        = array();
+		foreach ( $known_ids as $gateway_id ) {
+			if ( ! isset( $posted_mins[ $gateway_id ] ) ) {
+				continue;
+			}
+			$amount = CPG_Rules::clean_number( $posted_mins[ $gateway_id ] );
+			if ( '' !== $amount && (float) $amount > 0 ) {
+				$mins[ $gateway_id ] = $amount;
+			}
+		}
+		$stored_mins = CPG_Rules::get_settings( 'gateway_min_amounts' );
+		if ( is_array( $stored_mins ) ) {
+			foreach ( $stored_mins as $gateway_id => $amount ) {
+				$gateway_id = sanitize_text_field( (string) $gateway_id );
+				if ( '' === $gateway_id || in_array( $gateway_id, $known_ids, true ) ) {
+					continue;
+				}
+				$amount = CPG_Rules::clean_number( $amount );
+				if ( '' !== $amount && (float) $amount > 0 ) {
+					$mins[ $gateway_id ] = $amount;
+				}
+			}
+		}
+		$settings['gateway_min_amounts'] = $mins;
 
 		CPG_Rules::save_settings( $settings );
 		$this->redirect(

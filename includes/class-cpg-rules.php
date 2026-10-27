@@ -103,7 +103,22 @@ class CPG_Rules {
 			'auto_display'          => 'none',
 			'card_label'            => __( 'مبلغ قابل پرداخت:', 'custom-price-per-gateway' ),
 			'gateway_logos'         => array(),
+			'gateway_min_amounts'   => array(),
 		);
+	}
+
+	/**
+	 * Minimum order amount required to show a gateway. 0 means no extra limit.
+	 *
+	 * @param string $gateway_id Gateway id.
+	 * @return float
+	 */
+	public static function gateway_min_amount( $gateway_id ) {
+		$amounts = self::get_settings( 'gateway_min_amounts' );
+		if ( ! is_array( $amounts ) || ! isset( $amounts[ $gateway_id ] ) || '' === (string) $amounts[ $gateway_id ] ) {
+			return 0.0;
+		}
+		return (float) wc_format_decimal( $amounts[ $gateway_id ] );
 	}
 
 	/**
