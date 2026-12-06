@@ -36,6 +36,10 @@
 			refreshRow( $( this ).closest( '.cpg-rule-row, .cpg-rule-form' ) );
 		} );
 
+		$body.on( 'change', '.cpg-restrict-visibility', function () {
+			$( this ).closest( 'td' ).find( '.cpg-mixed-cart-wrap' ).toggle( this.checked );
+		} );
+
 		// Product tab: add / remove rules.
 		$body.on( 'click', '.cpg-add-rule', function () {
 			var template = $( '#tmpl-cpg-product-rule' ).html() || '',

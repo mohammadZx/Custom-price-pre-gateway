@@ -98,9 +98,37 @@ class CPG_Admin {
 			return;
 		}
 		wp_enqueue_media();
+		wp_enqueue_style( 'woocommerce_admin_styles' );
 		wp_enqueue_style( 'cpg-admin', CPG_URL . 'assets/css/admin.css', array(), CPG_VERSION );
-		wp_enqueue_script( 'cpg-admin', CPG_URL . 'assets/js/admin.js', array( 'jquery' ), CPG_VERSION, true );
+		wp_enqueue_script( 'selectWoo' );
+		wp_enqueue_script( 'wc-enhanced-select' );
+		wp_enqueue_script( 'cpg-admin', CPG_URL . 'assets/js/admin.js', array( 'jquery', 'selectWoo', 'wc-enhanced-select' ), CPG_VERSION, true );
 		wp_localize_script( 'cpg-admin', 'cpgAdmin', self::js_strings() );
+
+		// Ensure AJAX product search has nonce/params even if WC assets loaded partially.
+		if ( ! wp_script_is( 'wc-enhanced-select', 'done' ) && ! wp_scripts()->get_data( 'wc-enhanced-select', 'data' ) ) {
+			wp_localize_script(
+				'wc-enhanced-select',
+				'wc_enhanced_select_params',
+				array(
+					'i18n_no_matches'           => _x( 'No matches found', 'enhanced select', 'woocommerce' ),
+					'i18n_ajax_error'           => _x( 'Loading failed', 'enhanced select', 'woocommerce' ),
+					'i18n_input_too_short_1'    => _x( 'Please enter 1 or more characters', 'enhanced select', 'woocommerce' ),
+					'i18n_input_too_short_n'    => _x( 'Please enter %qty% or more characters', 'enhanced select', 'woocommerce' ),
+					'i18n_input_too_long_1'     => _x( 'Please delete 1 character', 'enhanced select', 'woocommerce' ),
+					'i18n_input_too_long_n'     => _x( 'Please delete %qty% characters', 'enhanced select', 'woocommerce' ),
+					'i18n_selection_too_long_1' => _x( 'You can only select 1 item', 'enhanced select', 'woocommerce' ),
+					'i18n_selection_too_long_n' => _x( 'You can only select %qty% items', 'enhanced select', 'woocommerce' ),
+					'i18n_load_more'            => _x( 'Loading more results&hellip;', 'enhanced select', 'woocommerce' ),
+					'i18n_searching'            => _x( 'Searching&hellip;', 'enhanced select', 'woocommerce' ),
+					'ajax_url'                 => admin_url( 'admin-ajax.php' ),
+					'search_products_nonce'    => wp_create_nonce( 'search-products' ),
+					'search_customers_nonce'   => wp_create_nonce( 'search-customers' ),
+					'search_categories_nonce'  => wp_create_nonce( 'search-categories' ),
+					'search_pages_nonce'       => wp_create_nonce( 'search-pages' ),
+				)
+			);
+		}
 	}
 
 	/**
@@ -270,7 +298,7 @@ class CPG_Admin {
 		$rules = CPG_Rules::get_global_rules();
 		$types = CPG_Rules::get_types( false );
 
-		echo '<p class="description">' . esc_html__( 'قوانین کلی روی همه محصولات (یا دسته‌های انتخاب‌شده) اعمال می‌شوند. اگر محصولی برای همان درگاه قانون اختصاصی داشته باشد، قانون محصول اولویت دارد. اگر یک درگاه در چند قانون فعال آمده باشد، قانونی که بالاتر است اعمال می‌شود. درگاه‌ها و محصولاتی که در هیچ قانونی نیستند با قیمت عادی محاسبه می‌شوند.', 'custom-price-per-gateway' ) . '</p>';
+		echo '<p class="description">' . esc_html__( 'قوانین کلی روی همه محصولات اعمال می‌شوند مگر اینکه با دسته/محصول شامل یا مستثنی محدود شده باشند. اگر محصولی برای همان درگاه قانون اختصاصی داشته باشد، قانون محصول اولویت دارد. اگر یک درگاه در چند قانون فعال آمده باشد، قانونی که بالاتر است اعمال می‌شود. درگاه‌ها و محصولاتی که در هیچ قانونی نیستند با قیمت عادی محاسبه می‌شوند.', 'custom-price-per-gateway' ) . '</p>';
 
 		$this->render_overlap_warning( $rules );
 
@@ -298,17 +326,7 @@ class CPG_Admin {
 		$count = count( $rules );
 		foreach ( $rules as $position => $rule ) {
 			$id    = (int) $rule['id'];
-			$scope = __( 'همه محصولات', 'custom-price-per-gateway' );
-			if ( $rule['categories'] ) {
-				$names = array();
-				foreach ( $rule['categories'] as $term_id ) {
-					$term = get_term( $term_id, 'product_cat' );
-					if ( $term && ! is_wp_error( $term ) ) {
-						$names[] = $term->name;
-					}
-				}
-				$scope = implode( '، ', $names );
-			}
+			$scope = $this->scope_label( $rule );
 
 			$edit_url = self::url(
 				array(
@@ -340,6 +358,124 @@ class CPG_Admin {
 			echo '</tr>';
 		}
 		echo '</tbody></table>';
+	}
+
+	/**
+	 * Human-readable scope summary for a global rule.
+	 *
+	 * @param array $rule Rule.
+	 * @return string
+	 */
+	private function scope_label( array $rule ) {
+		$parts = array();
+
+		if ( ! empty( $rule['categories'] ) ) {
+			$names = array();
+			foreach ( $rule['categories'] as $term_id ) {
+				$term = get_term( $term_id, 'product_cat' );
+				if ( $term && ! is_wp_error( $term ) ) {
+					$names[] = $term->name;
+				}
+			}
+			if ( $names ) {
+				/* translators: %s: category names */
+				$parts[] = sprintf( __( 'دسته: %s', 'custom-price-per-gateway' ), implode( '، ', $names ) );
+			}
+		}
+		if ( ! empty( $rule['categories_exclude'] ) ) {
+			$names = array();
+			foreach ( $rule['categories_exclude'] as $term_id ) {
+				$term = get_term( $term_id, 'product_cat' );
+				if ( $term && ! is_wp_error( $term ) ) {
+					$names[] = $term->name;
+				}
+			}
+			if ( $names ) {
+				/* translators: %s: category names */
+				$parts[] = sprintf( __( 'به‌جز دسته: %s', 'custom-price-per-gateway' ), implode( '، ', $names ) );
+			}
+		}
+		if ( ! empty( $rule['products'] ) ) {
+			/* translators: %d: product count */
+			$parts[] = sprintf( _n( '%d محصول', '%d محصول', count( $rule['products'] ), 'custom-price-per-gateway' ), count( $rule['products'] ) );
+		}
+		if ( ! empty( $rule['products_exclude'] ) ) {
+			/* translators: %d: product count */
+			$parts[] = sprintf( __( 'به‌جز %d محصول', 'custom-price-per-gateway' ), count( $rule['products_exclude'] ) );
+		}
+		if ( ! empty( $rule['restrict_visibility'] ) ) {
+			$parts[] = ! empty( $rule['allow_mixed_cart'] )
+				? __( 'نمایش درگاه: حداقل یک محصول مشمول', 'custom-price-per-gateway' )
+				: __( 'نمایش درگاه: همه محصولات سبد مشمول', 'custom-price-per-gateway' );
+		}
+
+		return $parts ? implode( ' | ', $parts ) : __( 'همه محصولات', 'custom-price-per-gateway' );
+	}
+
+	/**
+	 * Category multi-select markup.
+	 *
+	 * @param string $id          Field id.
+	 * @param string $name        Field name (with []).
+	 * @param int[]  $selected    Selected term ids.
+	 * @param string $placeholder Placeholder.
+	 * @return string
+	 */
+	private function category_select( $id, $name, array $selected, $placeholder ) {
+		$categories = get_terms(
+			array(
+				'taxonomy'   => 'product_cat',
+				'hide_empty' => false,
+			)
+		);
+		$html = sprintf(
+			'<select id="%1$s" name="%2$s" multiple="multiple" class="wc-enhanced-select" style="min-width:25em" data-placeholder="%3$s">',
+			esc_attr( $id ),
+			esc_attr( $name ),
+			esc_attr( $placeholder )
+		);
+		if ( is_array( $categories ) ) {
+			foreach ( $categories as $term ) {
+				$html .= sprintf(
+					'<option value="%1$d" %2$s>%3$s</option>',
+					(int) $term->term_id,
+					selected( in_array( (int) $term->term_id, $selected, true ), true, false ),
+					esc_html( $term->name )
+				);
+			}
+		}
+		$html .= '</select>';
+		return $html;
+	}
+
+	/**
+	 * Product ajax search multi-select markup.
+	 *
+	 * @param string $id       Field id.
+	 * @param string $name     Field name (with []).
+	 * @param int[]  $selected Selected product ids.
+	 * @return string
+	 */
+	private function product_select( $id, $name, array $selected ) {
+		$html = sprintf(
+			'<select id="%1$s" class="wc-product-search" multiple="multiple" style="width:50%%" name="%2$s" data-placeholder="%3$s" data-action="woocommerce_json_search_products" data-allow_clear="true" data-minimum_input_length="1">',
+			esc_attr( $id ),
+			esc_attr( $name ),
+			esc_attr__( 'جستجوی محصولات…', 'custom-price-per-gateway' )
+		);
+		foreach ( $selected as $product_id ) {
+			$product = wc_get_product( $product_id );
+			if ( ! $product ) {
+				continue;
+			}
+			$html .= sprintf(
+				'<option value="%1$d" selected="selected">%2$s</option>',
+				(int) $product_id,
+				esc_html( rawurldecode( wp_strip_all_tags( $product->get_formatted_name() ) ) )
+			);
+		}
+		$html .= '</select>';
+		return $html;
 	}
 
 	/**
@@ -453,14 +589,8 @@ class CPG_Admin {
 			);
 		}
 
-		$types      = CPG_Rules::get_types( false );
-		$modes      = CPG_Rules::get_rounding_modes( true );
-		$categories = get_terms(
-			array(
-				'taxonomy'   => 'product_cat',
-				'hide_empty' => false,
-			)
-		);
+		$types = CPG_Rules::get_types( false );
+		$modes = CPG_Rules::get_rounding_modes( true );
 		?>
 		<h2><?php echo $rule_id ? esc_html__( 'ویرایش قانون', 'custom-price-per-gateway' ) : esc_html__( 'قانون جدید', 'custom-price-per-gateway' ); ?></h2>
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="cpg-rule-form">
@@ -506,17 +636,35 @@ class CPG_Admin {
 					<p class="description"><?php esc_html_e( 'مثال: با «رند رو به بالا» و مضرب 500000، مبلغ 1,150,000 به 1,500,000 تبدیل می‌شود. رند روی قیمت هر واحد محصول اعمال می‌شود.', 'custom-price-per-gateway' ); ?></p></td>
 				</tr>
 				<tr>
-					<th scope="row"><label for="cpg-rule-cats"><?php esc_html_e( 'محدود به دسته‌ها (اختیاری)', 'custom-price-per-gateway' ); ?></label></th>
-					<td><select id="cpg-rule-cats" name="rule[categories][]" multiple="multiple" class="wc-enhanced-select cpg-cats" style="min-width:25em" data-placeholder="<?php esc_attr_e( 'همه محصولات', 'custom-price-per-gateway' ); ?>">
-						<?php
-						if ( is_array( $categories ) ) {
-							foreach ( $categories as $term ) {
-								printf( '<option value="%1$d" %2$s>%3$s</option>', (int) $term->term_id, selected( in_array( (int) $term->term_id, $rule['categories'], true ), true, false ), esc_html( $term->name ) );
-							}
-						}
-						?>
-					</select>
-					<p class="description"><?php esc_html_e( 'خالی = همه محصولات. زیردسته‌های دسته انتخاب‌شده هم شامل می‌شوند.', 'custom-price-per-gateway' ); ?></p></td>
+					<th scope="row"><label for="cpg-rule-cats"><?php esc_html_e( 'دسته‌های شامل', 'custom-price-per-gateway' ); ?></label></th>
+					<td><?php echo $this->category_select( 'cpg-rule-cats', 'rule[categories][]', $rule['categories'], __( 'همه دسته‌ها', 'custom-price-per-gateway' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+					<p class="description"><?php esc_html_e( 'خالی = محدود به دسته خاصی نباشد. زیردسته‌های دسته انتخاب‌شده هم شامل می‌شوند. اگر هم دسته و هم محصول شامل پر باشد، محصولی که در هر کدام باشد مشمول می‌شود.', 'custom-price-per-gateway' ); ?></p></td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="cpg-rule-cats-exclude"><?php esc_html_e( 'دسته‌های مستثنی', 'custom-price-per-gateway' ); ?></label></th>
+					<td><?php echo $this->category_select( 'cpg-rule-cats-exclude', 'rule[categories_exclude][]', $rule['categories_exclude'], __( 'بدون استثنا', 'custom-price-per-gateway' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+					<p class="description"><?php esc_html_e( 'محصولات این دسته‌ها (و زیردسته‌هایشان) مشمول قانون نمی‌شوند.', 'custom-price-per-gateway' ); ?></p></td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="cpg-rule-products"><?php esc_html_e( 'محصولات شامل', 'custom-price-per-gateway' ); ?></label></th>
+					<td><?php echo $this->product_select( 'cpg-rule-products', 'rule[products][]', $rule['products'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+					<p class="description"><?php esc_html_e( 'خالی = محدود به محصول خاصی نباشد. می‌توانید چند محصول را جستجو و انتخاب کنید.', 'custom-price-per-gateway' ); ?></p></td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="cpg-rule-products-exclude"><?php esc_html_e( 'محصولات مستثنی', 'custom-price-per-gateway' ); ?></label></th>
+					<td><?php echo $this->product_select( 'cpg-rule-products-exclude', 'rule[products_exclude][]', $rule['products_exclude'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+					<p class="description"><?php esc_html_e( 'این محصولات حتی اگر در دستهٔ شامل باشند هم مشمول قانون نمی‌شوند.', 'custom-price-per-gateway' ); ?></p></td>
+				</tr>
+				<tr>
+					<th scope="row"><?php esc_html_e( 'نمایش درگاه', 'custom-price-per-gateway' ); ?></th>
+					<td>
+						<label><input type="checkbox" name="rule[restrict_visibility]" value="1" class="cpg-restrict-visibility" <?php checked( ! empty( $rule['restrict_visibility'] ) ); ?> /> <?php esc_html_e( 'نمایش این درگاه در تسویه‌حساب را به محصولات مشمول این قانون محدود کن', 'custom-price-per-gateway' ); ?></label>
+						<p class="description"><?php esc_html_e( 'بدون این گزینه، درگاه مثل قبل همیشه نمایش داده می‌شود و فقط قیمت محصولات مشمول طبق قانون تغییر می‌کند.', 'custom-price-per-gateway' ); ?></p>
+						<p class="cpg-mixed-cart-wrap" style="<?php echo empty( $rule['restrict_visibility'] ) ? 'display:none' : ''; ?>">
+							<label><input type="checkbox" name="rule[allow_mixed_cart]" value="1" <?php checked( ! empty( $rule['allow_mixed_cart'] ) ); ?> /> <?php esc_html_e( 'اگر سبد ترکیبی باشد (بعضی محصولات مشمول، بعضی نه) باز هم درگاه نمایش داده شود', 'custom-price-per-gateway' ); ?></label>
+							<span class="description" style="display:block;margin-top:4px"><?php esc_html_e( 'پیش‌فرض: خیر — یعنی همهٔ محصولات سبد باید مشمول باشند تا درگاه دیده شود. قیمت‌گذاری همچنان محصول‌به‌محصول است؛ فقط محصولات مشمول تغییر قیمت می‌گیرند.', 'custom-price-per-gateway' ); ?></span>
+						</p>
+					</td>
 				</tr>
 				<tr>
 					<th scope="row"><?php esc_html_e( 'وضعیت', 'custom-price-per-gateway' ); ?></th>
@@ -526,7 +674,7 @@ class CPG_Admin {
 				<tr>
 					<th scope="row"><?php esc_html_e( 'شورت‌کد', 'custom-price-per-gateway' ); ?></th>
 					<td><?php echo self::shortcode_html( $rule_id ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
-						<p class="description"><?php esc_html_e( 'در صفحه محصول قرار دهید (یا ویژگی product="شناسه محصول" را اضافه کنید).', 'custom-price-per-gateway' ); ?></p></td>
+						<p class="description"><?php esc_html_e( 'در صفحه محصول قرار دهید (یا ویژگی product="شناسه محصول" را اضافه کنید). فقط روی محصولاتی که مشمول این قانون هستند نمایش داده می‌شود.', 'custom-price-per-gateway' ); ?></p></td>
 				</tr>
 				<?php endif; ?>
 			</table>
@@ -710,12 +858,15 @@ class CPG_Admin {
 			<h2><?php esc_html_e( 'ترتیب اعمال قوانین', 'custom-price-per-gateway' ); ?></h2>
 			<ol>
 				<li><?php esc_html_e( 'قانون اختصاصی محصول برای درگاه انتخاب‌شده (اولین قانون فعال منطبق).', 'custom-price-per-gateway' ); ?></li>
-				<li><?php esc_html_e( 'در غیر این صورت اولین قانون کلی فعال که شامل آن درگاه و دسته محصول باشد (مگر اینکه قوانین کلی برای محصول غیرفعال شده باشد).', 'custom-price-per-gateway' ); ?></li>
+				<li><?php esc_html_e( 'در غیر این صورت اولین قانون کلی فعال که شامل آن درگاه باشد و محصول مشمول محدودهٔ آن قانون باشد (مگر اینکه قوانین کلی برای محصول غیرفعال شده باشد).', 'custom-price-per-gateway' ); ?></li>
 				<li><?php esc_html_e( 'در غیر این صورت قیمت عادی محصول.', 'custom-price-per-gateway' ); ?></li>
 			</ol>
+			<h2><?php esc_html_e( 'محدودهٔ محصولات قانون کلی', 'custom-price-per-gateway' ); ?></h2>
+			<p><?php esc_html_e( 'برای هر قانون کلی می‌توانید دسته‌ها و محصولات شامل/مستثنی تعریف کنید. خالی بودن فیلدهای شامل یعنی همه محصولات (با احتساب استثناها). در صفحه ویرایش هر محصول هم می‌توانید همان قانون را به‌صورت اجباری «شامل» یا «مستثنی» کنید؛ این تنظیم روی فیلترهای دسته/محصول قانون اولویت دارد. شورت‌کد کارت فقط وقتی محصول مشمول قانون باشد نمایش داده می‌شود.', 'custom-price-per-gateway' ); ?></p>
 			<p><?php esc_html_e( 'تغییر قیمت فقط در صفحه تسویه‌حساب (بعد از انتخاب درگاه) اعمال می‌شود؛ در سبد خرید قیمت عادی نمایش داده می‌شود. با عوض کردن درگاه، جدول سفارش و مبلغ کل خودکار به‌روزرسانی می‌شود.', 'custom-price-per-gateway' ); ?></p>
 			<h2><?php esc_html_e( 'نمایش مشروط درگاه', 'custom-price-per-gateway' ); ?></h2>
 			<p><?php esc_html_e( 'در تب تنظیمات، بخش «شرایط نمایش درگاه»، برای هر درگاه یک حداقل مبلغ خرید می‌توان گذاشت. مثلاً اگر ۷۰۰۰۰۰۰ وارد شود، آن درگاه فقط برای سفارش‌های حداقل هفت میلیون تومان نمایش داده می‌شود. خالی بودن فیلد یعنی درگاه مثل قبل، طبق قوانین خود ووکامرس، نمایش داده شود.', 'custom-price-per-gateway' ); ?></p>
+			<p><?php esc_html_e( 'علاوه بر آن، روی خود قانون می‌توانید نمایش درگاه را به محصولات مشمول محدود کنید. در این حالت پیش‌فرض این است که سبد ترکیبی (بعضی مشمول، بعضی نه) درگاه را نشان ندهد؛ می‌توانید اجازهٔ سبد ترکیبی را جداگانه فعال کنید. قیمت‌گذاری همیشه محصول‌به‌محصول است و برای محصولات غیرمشمول قیمت عادی می‌ماند.', 'custom-price-per-gateway' ); ?></p>
 		</div>
 		<?php
 	}

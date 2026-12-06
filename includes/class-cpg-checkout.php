@@ -215,14 +215,14 @@ class CPG_Checkout {
 			return $this->forced_gateway;
 		}
 		$chosen = ( WC()->session ) ? (string) WC()->session->get( 'chosen_payment_method', '' ) : '';
-		if ( '' !== $chosen && $this->gateway_meets_minimum( $chosen ) ) {
+		if ( '' !== $chosen && $this->gateway_is_currently_available( $chosen ) ) {
 			return $chosen;
 		}
 		// Nothing allowed is chosen yet: WooCommerce pre-selects the first gateway in the list.
-		// Skip gateways that are below their minimum purchase amount.
-		if ( null !== $this->purchase_total ) {
+		// Skip gateways that are below their minimum or outside the product scope.
+		if ( null !== $this->purchase_total || $this->has_restricted_visibility_rules() ) {
 			foreach ( CPG_Gateways::enabled_ids() as $gateway_id ) {
-				if ( $this->gateway_meets_minimum( $gateway_id ) ) {
+				if ( $this->gateway_is_currently_available( $gateway_id ) ) {
 					return (string) $gateway_id;
 				}
 			}
@@ -328,7 +328,29 @@ class CPG_Checkout {
 	}
 
 	/**
-	 * If the session gateway is below its minimum, calculate again with an allowed one
+	 * Whether a gateway may currently be offered (minimum amount + product scope).
+	 *
+	 * @param string $gateway_id Gateway id.
+	 * @return bool
+	 */
+	private function gateway_is_currently_available( $gateway_id ) {
+		$gateway_id = (string) $gateway_id;
+		if ( ! $this->gateway_meets_minimum( $gateway_id ) ) {
+			return false;
+		}
+		if ( ! $this->has_restricted_visibility_rules() ) {
+			return true;
+		}
+		$product_ids = $this->product_ids_for_gateway_visibility();
+		if ( null === $product_ids ) {
+			return true;
+		}
+		$visibility = CPG_Rules::gateway_visibility_for_products( $gateway_id, $product_ids );
+		return false !== $visibility;
+	}
+
+	/**
+	 * If the session gateway is hidden (minimum or product scope), calculate again with an allowed one
 	 * so the order review matches the gateways the customer can actually pick.
 	 */
 	private function maybe_switch_hidden_gateway() {
@@ -340,13 +362,13 @@ class CPG_Checkout {
 		}
 
 		$chosen = (string) WC()->session->get( 'chosen_payment_method', '' );
-		if ( '' === $chosen || $this->gateway_meets_minimum( $chosen ) ) {
+		if ( '' === $chosen || $this->gateway_is_currently_available( $chosen ) ) {
 			return;
 		}
 
 		$fallback = '';
 		foreach ( CPG_Gateways::enabled_ids() as $gateway_id ) {
-			if ( $this->gateway_meets_minimum( $gateway_id ) ) {
+			if ( $this->gateway_is_currently_available( $gateway_id ) ) {
 				$fallback = (string) $gateway_id;
 				break;
 			}
@@ -402,7 +424,59 @@ class CPG_Checkout {
 	}
 
 	/**
-	 * Hide gateways whose minimum purchase amount is not reached.
+	 * Whether any enabled global rule restricts gateway visibility by product scope.
+	 *
+	 * @return bool
+	 */
+	private function has_restricted_visibility_rules() {
+		foreach ( CPG_Rules::get_global_rules() as $rule ) {
+			if ( $rule['enabled'] && ! empty( $rule['restrict_visibility'] ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Parent product ids currently deciding gateway visibility (cart or order-pay).
+	 *
+	 * @return int[]|null Null when there is nothing to judge yet.
+	 */
+	private function product_ids_for_gateway_visibility() {
+		if ( function_exists( 'is_wc_endpoint_url' ) && is_wc_endpoint_url( 'order-pay' ) ) {
+			$order_id = absint( get_query_var( 'order-pay' ) );
+			$order    = $order_id ? wc_get_order( $order_id ) : false;
+			if ( ! $order instanceof WC_Order ) {
+				return null;
+			}
+			$ids = array();
+			foreach ( $order->get_items() as $item ) {
+				if ( ! $item instanceof WC_Order_Item_Product ) {
+					continue;
+				}
+				$product = $item->get_product();
+				if ( $product instanceof WC_Product ) {
+					$ids[] = CPG_Rules::get_owner_id( $product );
+				}
+			}
+			return array_values( array_unique( array_filter( $ids ) ) );
+		}
+		if ( ! WC()->cart || WC()->cart->is_empty() ) {
+			return null;
+		}
+		$ids = array();
+		foreach ( WC()->cart->get_cart() as $item ) {
+			if ( empty( $item['data'] ) || ! $item['data'] instanceof WC_Product ) {
+				continue;
+			}
+			$ids[] = CPG_Rules::get_owner_id( $item['data'] );
+		}
+		return array_values( array_unique( array_filter( $ids ) ) );
+	}
+
+	/**
+	 * Hide gateways whose minimum purchase amount is not reached, or whose
+	 * product-scoped visibility rules are not satisfied by the cart.
 	 * Runs last on the available-gateways filter so other plugins can safely
 	 * touch their gateway object before we remove it.
 	 *
@@ -413,22 +487,31 @@ class CPG_Checkout {
 		if ( $this->filtering_gateways || ! is_array( $gateways ) || ! $gateways ) {
 			return $gateways;
 		}
-		if ( ! $this->has_gateway_min_amounts() || ! $this->is_gateway_visibility_context() ) {
+		$check_min    = $this->has_gateway_min_amounts();
+		$check_scope  = $this->has_restricted_visibility_rules();
+		if ( ( ! $check_min && ! $check_scope ) || ! $this->is_gateway_visibility_context() ) {
 			return $gateways;
 		}
 
 		$this->filtering_gateways = true;
 		try {
-			$amount = $this->amount_for_gateway_visibility();
-			if ( null === $amount ) {
-				return $gateways;
-			}
+			$amount      = $check_min ? $this->amount_for_gateway_visibility() : null;
+			$product_ids = $check_scope ? $this->product_ids_for_gateway_visibility() : null;
+
 			foreach ( $gateways as $gateway_id => $gateway ) {
 				if ( ! is_object( $gateway ) ) {
 					continue;
 				}
-				if ( ! $this->gateway_meets_minimum( (string) $gateway_id, $amount ) ) {
+				$gateway_id = (string) $gateway_id;
+				if ( $check_min && null !== $amount && ! $this->gateway_meets_minimum( $gateway_id, $amount ) ) {
 					unset( $gateways[ $gateway_id ] );
+					continue;
+				}
+				if ( $check_scope && null !== $product_ids ) {
+					$visibility = CPG_Rules::gateway_visibility_for_products( $gateway_id, $product_ids );
+					if ( false === $visibility ) {
+						unset( $gateways[ $gateway_id ] );
+					}
 				}
 			}
 			return $gateways;

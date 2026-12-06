@@ -153,6 +153,9 @@ class CPG_Product_Admin {
 			),
 			true
 		);
+		$force_include = CPG_Rules::force_include_rules_for( $product_id );
+		$force_exclude = CPG_Rules::force_exclude_rules_for( $product_id );
+		$global_rules  = CPG_Rules::get_global_rules();
 		?>
 		<div id="cpg_gateway_pricing_data" class="panel woocommerce_options_panel hidden">
 			<input type="hidden" name="cpg_rules_present" value="1" />
@@ -170,6 +173,35 @@ class CPG_Product_Admin {
 				<p class="cpg-panel-intro description">
 					<?php esc_html_e( 'قوانین اختصاصی این محصول بر قوانین کلی همان درگاه اولویت دارند. نوع «قیمت ثابت» یعنی قیمت محصول با آن درگاه دقیقا همین مبلغ باشد. در محصولات متغیر، بعد از ذخیره محصول، در تنظیمات هر متغیر می‌توانید برای هر قانون مقدار جداگانه تعیین کنید.', 'custom-price-per-gateway' ); ?>
 				</p>
+			</div>
+			<div class="options_group cpg-global-membership">
+				<p class="cpg-panel-intro description">
+					<?php esc_html_e( 'می‌توانید این محصول را به‌صورت اجباری مشمول یا مستثنی از قوانین کلی کنید. این تنظیم روی فیلتر دسته/محصول خود قانون اولویت دارد. اگر خالی بماند، محدودهٔ تعریف‌شده در خود قانون اعمال می‌شود.', 'custom-price-per-gateway' ); ?>
+				</p>
+				<?php if ( $global_rules ) : ?>
+					<p class="form-field">
+						<label for="cpg_force_include_rules"><?php esc_html_e( 'مشمول این قوانین کلی', 'custom-price-per-gateway' ); ?></label>
+						<select id="cpg_force_include_rules" name="cpg_force_include_rules[]" multiple="multiple" class="wc-enhanced-select" style="width:50%" data-placeholder="<?php esc_attr_e( 'پیش‌فرض قانون', 'custom-price-per-gateway' ); ?>">
+							<?php foreach ( $global_rules as $global_rule ) : ?>
+								<option value="<?php echo esc_attr( $global_rule['id'] ); ?>" <?php selected( in_array( (int) $global_rule['id'], $force_include, true ) ); ?>>
+									<?php echo esc_html( sprintf( '#%1$d — %2$s', $global_rule['id'], $global_rule['name'] ? $global_rule['name'] : __( 'بدون نام', 'custom-price-per-gateway' ) ) ); ?>
+								</option>
+							<?php endforeach; ?>
+						</select>
+					</p>
+					<p class="form-field">
+						<label for="cpg_force_exclude_rules"><?php esc_html_e( 'مستثنی از این قوانین کلی', 'custom-price-per-gateway' ); ?></label>
+						<select id="cpg_force_exclude_rules" name="cpg_force_exclude_rules[]" multiple="multiple" class="wc-enhanced-select" style="width:50%" data-placeholder="<?php esc_attr_e( 'پیش‌فرض قانون', 'custom-price-per-gateway' ); ?>">
+							<?php foreach ( $global_rules as $global_rule ) : ?>
+								<option value="<?php echo esc_attr( $global_rule['id'] ); ?>" <?php selected( in_array( (int) $global_rule['id'], $force_exclude, true ) ); ?>>
+									<?php echo esc_html( sprintf( '#%1$d — %2$s', $global_rule['id'], $global_rule['name'] ? $global_rule['name'] : __( 'بدون نام', 'custom-price-per-gateway' ) ) ); ?>
+								</option>
+							<?php endforeach; ?>
+						</select>
+					</p>
+				<?php else : ?>
+					<p class="description" style="padding:0 12px 12px"><?php esc_html_e( 'هنوز قانون کلی تعریف نشده است.', 'custom-price-per-gateway' ); ?></p>
+				<?php endif; ?>
 			</div>
 			<div class="cpg-product-rules">
 				<?php
@@ -200,7 +232,28 @@ class CPG_Product_Admin {
 		}
 		$raw_rules = isset( $_POST['cpg_rules'] ) && is_array( $_POST['cpg_rules'] ) ? wp_unslash( $_POST['cpg_rules'] ) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized in sanitize_rule().
 		$product->update_meta_data( CPG_Rules::META_DISABLE_GLOBAL, isset( $_POST['_cpg_disable_global'] ) ? 'yes' : 'no' );
+
+		$force_include = isset( $_POST['cpg_force_include_rules'] ) ? CPG_Rules::sanitize_id_list( wp_unslash( $_POST['cpg_force_include_rules'] ) ) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		$force_exclude = isset( $_POST['cpg_force_exclude_rules'] ) ? CPG_Rules::sanitize_id_list( wp_unslash( $_POST['cpg_force_exclude_rules'] ) ) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 		// phpcs:enable
+
+		$valid_global_ids = array();
+		foreach ( CPG_Rules::get_global_rules() as $global_rule ) {
+			$valid_global_ids[] = (int) $global_rule['id'];
+		}
+		$force_include = array_values( array_intersect( $force_include, $valid_global_ids ) );
+		$force_exclude = array_values( array_diff( array_intersect( $force_exclude, $valid_global_ids ), $force_include ) );
+
+		if ( $force_include ) {
+			$product->update_meta_data( CPG_Rules::META_FORCE_INCLUDE_RULES, $force_include );
+		} else {
+			$product->delete_meta_data( CPG_Rules::META_FORCE_INCLUDE_RULES );
+		}
+		if ( $force_exclude ) {
+			$product->update_meta_data( CPG_Rules::META_FORCE_EXCLUDE_RULES, $force_exclude );
+		} else {
+			$product->delete_meta_data( CPG_Rules::META_FORCE_EXCLUDE_RULES );
+		}
 
 		$existing_ids = array();
 		foreach ( CPG_Rules::get_product_rules( $product->get_id() ) as $rule ) {

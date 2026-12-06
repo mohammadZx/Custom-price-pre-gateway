@@ -11,17 +11,22 @@ defined( 'ABSPATH' ) || exit;
  * Data layer for global rules, product rules and settings.
  *
  * A rule is an array:
- *  id         int      Unique id (shared sequence for global and product rules).
- *  name       string   Display name.
- *  gateways   string[] Payment gateway ids.
- *  type       string   percent_inc | percent_dec | fixed_inc | fixed_dec | fixed_price (product rules only).
- *  amount     string   Numeric string; may be empty for product rules that only use per-variation amounts.
- *  rounding   string   inherit | none | up | down | nearest.
- *  round_step string   Numeric string used when rounding is not "inherit".
- *  categories int[]    Global rules only: limit to these product categories (empty = all products).
- *  enabled    bool
- *  scope      string   Added at runtime: global | product.
- *  product_id int      Added at runtime for product rules: owner (parent) product id.
+ *  id                  int      Unique id (shared sequence for global and product rules).
+ *  name                string   Display name.
+ *  gateways            string[] Payment gateway ids.
+ *  type                string   percent_inc | percent_dec | fixed_inc | fixed_dec | fixed_price (product rules only).
+ *  amount              string   Numeric string; may be empty for product rules that only use per-variation amounts.
+ *  rounding            string   inherit | none | up | down | nearest.
+ *  round_step          string   Numeric string used when rounding is not "inherit".
+ *  categories          int[]    Global rules only: include these product categories (empty = no include filter).
+ *  categories_exclude  int[]    Global rules only: exclude these product categories.
+ *  products            int[]    Global rules only: include these product ids (empty = no include filter).
+ *  products_exclude    int[]    Global rules only: exclude these product ids.
+ *  restrict_visibility bool     Global rules only: hide the rule's gateways unless cart products satisfy the scope.
+ *  allow_mixed_cart    bool     Global rules only: when restricting visibility, allow carts that also contain non-matching products (default false).
+ *  enabled             bool
+ *  scope               string   Added at runtime: global | product.
+ *  product_id          int      Added at runtime for product rules: owner (parent) product id.
  */
 class CPG_Rules {
 
@@ -30,9 +35,11 @@ class CPG_Rules {
 	const OPTION_SEQ      = 'cpg_rule_seq';
 	const OPTION_INDEX    = 'cpg_product_rule_index';
 
-	const META_RULES          = '_cpg_rules';
-	const META_DISABLE_GLOBAL = '_cpg_disable_global';
-	const META_VAR_AMOUNTS    = '_cpg_variation_amounts';
+	const META_RULES              = '_cpg_rules';
+	const META_DISABLE_GLOBAL     = '_cpg_disable_global';
+	const META_VAR_AMOUNTS        = '_cpg_variation_amounts';
+	const META_FORCE_INCLUDE_RULES = '_cpg_force_include_rules';
+	const META_FORCE_EXCLUDE_RULES = '_cpg_force_exclude_rules';
 
 	/**
 	 * Per-request cache of product rules keyed by product id.
@@ -205,6 +212,26 @@ class CPG_Rules {
 	 * @param bool  $is_product Whether this is a product rule.
 	 * @return array
 	 */
+	/**
+	 * Sanitize a list of positive integers from form/storage input.
+	 *
+	 * @param mixed $raw Raw value.
+	 * @return int[]
+	 */
+	public static function sanitize_id_list( $raw ) {
+		if ( ! is_array( $raw ) ) {
+			return array();
+		}
+		return array_values( array_unique( array_filter( array_map( 'absint', $raw ) ) ) );
+	}
+
+	/**
+	 * Sanitize a rule coming from a form or storage.
+	 *
+	 * @param array $raw        Raw rule.
+	 * @param bool  $is_product Whether this is a product rule.
+	 * @return array
+	 */
 	public static function sanitize_rule( array $raw, $is_product = false ) {
 		$types    = self::get_types( $is_product );
 		$rounding = self::get_rounding_modes( true );
@@ -231,11 +258,13 @@ class CPG_Rules {
 		);
 
 		if ( ! $is_product ) {
-			$categories = array();
-			if ( ! empty( $raw['categories'] ) && is_array( $raw['categories'] ) ) {
-				$categories = array_values( array_filter( array_map( 'absint', $raw['categories'] ) ) );
-			}
-			$rule['categories'] = $categories;
+			$rule['categories']          = self::sanitize_id_list( isset( $raw['categories'] ) ? $raw['categories'] : array() );
+			$rule['categories_exclude']  = self::sanitize_id_list( isset( $raw['categories_exclude'] ) ? $raw['categories_exclude'] : array() );
+			$rule['products']            = self::sanitize_id_list( isset( $raw['products'] ) ? $raw['products'] : array() );
+			$rule['products_exclude']    = self::sanitize_id_list( isset( $raw['products_exclude'] ) ? $raw['products_exclude'] : array() );
+			$rule['restrict_visibility'] = ! empty( $raw['restrict_visibility'] );
+			// Only meaningful when visibility is restricted; default is no mixed cart.
+			$rule['allow_mixed_cart'] = $rule['restrict_visibility'] && ! empty( $raw['allow_mixed_cart'] );
 		}
 
 		return $rule;
@@ -373,6 +402,46 @@ class CPG_Rules {
 	}
 
 	/**
+	 * Global rule ids forced to include this product.
+	 *
+	 * @param int $product_id Parent product id.
+	 * @return int[]
+	 */
+	public static function force_include_rules_for( $product_id ) {
+		$ids = get_post_meta( (int) $product_id, self::META_FORCE_INCLUDE_RULES, true );
+		return self::sanitize_id_list( is_array( $ids ) ? $ids : array() );
+	}
+
+	/**
+	 * Global rule ids forced to exclude this product.
+	 *
+	 * @param int $product_id Parent product id.
+	 * @return int[]
+	 */
+	public static function force_exclude_rules_for( $product_id ) {
+		$ids = get_post_meta( (int) $product_id, self::META_FORCE_EXCLUDE_RULES, true );
+		return self::sanitize_id_list( is_array( $ids ) ? $ids : array() );
+	}
+
+	/**
+	 * Category ids of a product including ancestors.
+	 *
+	 * @param int $product_id Parent product id.
+	 * @return int[]
+	 */
+	public static function product_category_ids( $product_id ) {
+		$terms = wc_get_product_cat_ids( (int) $product_id );
+		$all   = array();
+		foreach ( $terms as $term_id ) {
+			$all[] = (int) $term_id;
+			foreach ( get_ancestors( $term_id, 'product_cat', 'taxonomy' ) as $ancestor ) {
+				$all[] = (int) $ancestor;
+			}
+		}
+		return array_values( array_unique( $all ) );
+	}
+
+	/**
 	 * Update the rule-id => product-id index for a product.
 	 *
 	 * @param int   $product_id Product id.
@@ -432,23 +501,140 @@ class CPG_Rules {
 	/**
 	 * Whether a global rule targets the given (parent) product.
 	 *
+	 * Order: product force-exclude → product force-include → products_exclude →
+	 * categories_exclude → include products/categories (empty includes = all).
+	 *
 	 * @param array $rule       Global rule.
 	 * @param int   $product_id Parent product id.
 	 * @return bool
 	 */
 	public static function global_rule_matches_product( array $rule, $product_id ) {
-		if ( empty( $rule['categories'] ) ) {
+		$product_id = (int) $product_id;
+		if ( ! $product_id ) {
+			return false;
+		}
+
+		$rule_id = isset( $rule['id'] ) ? (int) $rule['id'] : 0;
+		if ( $rule_id && in_array( $rule_id, self::force_exclude_rules_for( $product_id ), true ) ) {
+			return false;
+		}
+		if ( $rule_id && in_array( $rule_id, self::force_include_rules_for( $product_id ), true ) ) {
 			return true;
 		}
-		$terms = wc_get_product_cat_ids( $product_id );
-		$all   = array();
-		foreach ( $terms as $term_id ) {
-			$all[] = (int) $term_id;
-			foreach ( get_ancestors( $term_id, 'product_cat', 'taxonomy' ) as $ancestor ) {
-				$all[] = (int) $ancestor;
+
+		$products_exclude = isset( $rule['products_exclude'] ) ? self::sanitize_id_list( $rule['products_exclude'] ) : array();
+		if ( $products_exclude && in_array( $product_id, $products_exclude, true ) ) {
+			return false;
+		}
+
+		$product_cats         = self::product_category_ids( $product_id );
+		$categories_exclude   = isset( $rule['categories_exclude'] ) ? self::sanitize_id_list( $rule['categories_exclude'] ) : array();
+		if ( $categories_exclude && array_intersect( $categories_exclude, $product_cats ) ) {
+			return false;
+		}
+
+		$products_include    = isset( $rule['products'] ) ? self::sanitize_id_list( $rule['products'] ) : array();
+		$categories_include  = isset( $rule['categories'] ) ? self::sanitize_id_list( $rule['categories'] ) : array();
+		$has_include_filter  = (bool) $products_include || (bool) $categories_include;
+
+		if ( ! $has_include_filter ) {
+			return true;
+		}
+
+		if ( $products_include && in_array( $product_id, $products_include, true ) ) {
+			return true;
+		}
+		if ( $categories_include && array_intersect( $categories_include, $product_cats ) ) {
+			return true;
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether a parent product is covered for a gateway by the given restricting global rules
+	 * or by an enabled product-specific rule for that gateway.
+	 *
+	 * @param int     $product_id   Parent product id.
+	 * @param string  $gateway_id   Gateway id.
+	 * @param array[] $restricting  Enabled global rules that restrict this gateway.
+	 * @return bool
+	 */
+	public static function product_covers_restricted_gateway( $product_id, $gateway_id, array $restricting ) {
+		$product_id = (int) $product_id;
+		$gateway_id = (string) $gateway_id;
+		if ( ! $product_id || '' === $gateway_id ) {
+			return false;
+		}
+
+		foreach ( self::get_product_rules( $product_id ) as $product_rule ) {
+			if ( $product_rule['enabled'] && in_array( $gateway_id, $product_rule['gateways'], true ) ) {
+				return true;
 			}
 		}
-		return (bool) array_intersect( $rule['categories'], $all );
+
+		if ( self::global_disabled_for( $product_id ) ) {
+			return false;
+		}
+
+		foreach ( $restricting as $rule ) {
+			if ( self::global_rule_matches_product( $rule, $product_id ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether cart/order products satisfy product-scoped visibility for a gateway.
+	 * Returns null when the gateway is not under product-scoped visibility control.
+	 *
+	 * Pricing stays per-product (unchanged). This only decides if the gateway is offered.
+	 * Default mixed-cart policy is strict: every cart product must be covered unless every
+	 * restricting rule explicitly allows mixed carts.
+	 *
+	 * @param string $gateway_id  Gateway id.
+	 * @param int[]  $product_ids Parent product ids in the cart (or order).
+	 * @return bool|null True = show, false = hide, null = no visibility restriction from rules.
+	 */
+	public static function gateway_visibility_for_products( $gateway_id, array $product_ids ) {
+		$gateway_id  = (string) $gateway_id;
+		$restricting = array();
+		$allow_mixed = true;
+
+		foreach ( self::get_global_rules() as $rule ) {
+			if ( ! $rule['enabled'] || empty( $rule['restrict_visibility'] ) ) {
+				continue;
+			}
+			if ( ! in_array( $gateway_id, $rule['gateways'], true ) ) {
+				continue;
+			}
+			$restricting[] = $rule;
+			if ( empty( $rule['allow_mixed_cart'] ) ) {
+				$allow_mixed = false;
+			}
+		}
+
+		if ( ! $restricting ) {
+			return null;
+		}
+
+		$product_ids = array_values( array_unique( array_filter( array_map( 'absint', $product_ids ) ) ) );
+		if ( ! $product_ids ) {
+			return false;
+		}
+
+		$matched = 0;
+		foreach ( $product_ids as $product_id ) {
+			if ( self::product_covers_restricted_gateway( $product_id, $gateway_id, $restricting ) ) {
+				++$matched;
+			} elseif ( ! $allow_mixed ) {
+				return false;
+			}
+		}
+
+		return $matched > 0;
 	}
 
 	/**

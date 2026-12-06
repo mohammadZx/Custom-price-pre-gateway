@@ -61,6 +61,20 @@
 	margin: 0;
 }
 
+#cpg_gateway_pricing_data .cpg-global-membership .form-field {
+	padding: 5px 20px 5px 162px !important;
+}
+
+.rtl #cpg_gateway_pricing_data .cpg-global-membership .form-field {
+	padding: 5px 162px 5px 20px !important;
+}
+
+#cpg_gateway_pricing_data .cpg-global-membership .form-field .select2-container {
+	float: none;
+	width: 50% !important;
+	max-width: 100%;
+}
+
 .cpg-product-rules {
 	padding: 0 12px;
 }

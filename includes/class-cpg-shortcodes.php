@@ -162,6 +162,13 @@ class CPG_Shortcodes {
 			return $this->admin_message( __( 'محصولی برای نمایش کارت پیدا نشد؛ شورت‌کد را در صفحه محصول قرار دهید یا ویژگی product را مشخص کنید.', 'custom-price-per-gateway' ) );
 		}
 
+		if ( 'global' === $rule['scope'] ) {
+			$owner_id = CPG_Rules::get_owner_id( $product );
+			if ( CPG_Rules::global_disabled_for( $owner_id ) || ! CPG_Rules::global_rule_matches_product( $rule, $owner_id ) ) {
+				return '';
+			}
+		}
+
 		return $this->render_card( $rule, $product, $atts );
 	}
 
