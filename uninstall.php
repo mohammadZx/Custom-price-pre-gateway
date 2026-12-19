@@ -17,3 +17,5 @@ delete_post_meta_by_key( '_cpg_disable_global' );
 delete_post_meta_by_key( '_cpg_variation_amounts' );
 delete_post_meta_by_key( '_cpg_force_include_rules' );
 delete_post_meta_by_key( '_cpg_force_exclude_rules' );
+delete_post_meta_by_key( '_cpg_coupon_gateway_mode' );
+delete_post_meta_by_key( '_cpg_coupon_gateways' );

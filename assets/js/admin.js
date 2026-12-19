@@ -40,6 +40,14 @@
 			$( this ).closest( 'td' ).find( '.cpg-mixed-cart-wrap' ).toggle( this.checked );
 		} );
 
+		function refreshApplyMode() {
+			var manual = $( '.cpg-rule-form input.cpg-apply-mode:checked' ).val() === 'manual';
+			$( '.cpg-rule-form .cpg-scope-filter-fields' ).toggle( ! manual );
+		}
+
+		refreshApplyMode();
+		$body.on( 'change', '.cpg-apply-mode', refreshApplyMode );
+
 		// Product tab: add / remove rules.
 		$body.on( 'click', '.cpg-add-rule', function () {
 			var template = $( '#tmpl-cpg-product-rule' ).html() || '',

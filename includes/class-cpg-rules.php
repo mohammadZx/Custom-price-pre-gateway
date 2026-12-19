@@ -24,6 +24,7 @@ defined( 'ABSPATH' ) || exit;
  *  products_exclude    int[]    Global rules only: exclude these product ids.
  *  restrict_visibility bool     Global rules only: hide the rule's gateways unless cart products satisfy the scope.
  *  allow_mixed_cart    bool     Global rules only: when restricting visibility, allow carts that also contain non-matching products (default false).
+ *  apply_mode          string   Global rules only: filter (category/product scope) | manual (only products opted in on the product screen).
  *  enabled             bool
  *  scope               string   Added at runtime: global | product.
  *  product_id          int      Added at runtime for product rules: owner (parent) product id.
@@ -265,6 +266,8 @@ class CPG_Rules {
 			$rule['restrict_visibility'] = ! empty( $raw['restrict_visibility'] );
 			// Only meaningful when visibility is restricted; default is no mixed cart.
 			$rule['allow_mixed_cart'] = $rule['restrict_visibility'] && ! empty( $raw['allow_mixed_cart'] );
+			$apply_mode               = isset( $raw['apply_mode'] ) ? sanitize_key( (string) $raw['apply_mode'] ) : 'filter';
+			$rule['apply_mode']       = ( 'manual' === $apply_mode ) ? 'manual' : 'filter';
 		}
 
 		return $rule;
@@ -499,10 +502,21 @@ class CPG_Rules {
 	 * ------------------------------------------------------------------ */
 
 	/**
+	 * Whether a global rule is limited to products opted in on the product screen.
+	 *
+	 * @param array $rule Global rule.
+	 * @return bool
+	 */
+	public static function is_manual_rule( array $rule ) {
+		return isset( $rule['apply_mode'] ) && 'manual' === $rule['apply_mode'];
+	}
+
+	/**
 	 * Whether a global rule targets the given (parent) product.
 	 *
-	 * Order: product force-exclude → product force-include → products_exclude →
-	 * categories_exclude → include products/categories (empty includes = all).
+	 * Order: product force-exclude → manual mode (only product opt-in) →
+	 * product force-include → products_exclude → categories_exclude →
+	 * include products/categories (empty includes = all).
 	 *
 	 * @param array $rule       Global rule.
 	 * @param int   $product_id Parent product id.
@@ -517,6 +531,9 @@ class CPG_Rules {
 		$rule_id = isset( $rule['id'] ) ? (int) $rule['id'] : 0;
 		if ( $rule_id && in_array( $rule_id, self::force_exclude_rules_for( $product_id ), true ) ) {
 			return false;
+		}
+		if ( self::is_manual_rule( $rule ) ) {
+			return $rule_id && in_array( $rule_id, self::force_include_rules_for( $product_id ), true );
 		}
 		if ( $rule_id && in_array( $rule_id, self::force_include_rules_for( $product_id ), true ) ) {
 			return true;

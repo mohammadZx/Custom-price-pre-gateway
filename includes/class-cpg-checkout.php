@@ -338,6 +338,9 @@ class CPG_Checkout {
 		if ( ! $this->gateway_meets_minimum( $gateway_id ) ) {
 			return false;
 		}
+		if ( ! CPG_Coupons::gateway_allowed( $gateway_id ) ) {
+			return false;
+		}
 		if ( ! $this->has_restricted_visibility_rules() ) {
 			return true;
 		}
@@ -489,7 +492,8 @@ class CPG_Checkout {
 		}
 		$check_min    = $this->has_gateway_min_amounts();
 		$check_scope  = $this->has_restricted_visibility_rules();
-		if ( ( ! $check_min && ! $check_scope ) || ! $this->is_gateway_visibility_context() ) {
+		$check_coupon = CPG_Coupons::cart_has_gateway_restriction();
+		if ( ( ! $check_min && ! $check_scope && ! $check_coupon ) || ! $this->is_gateway_visibility_context() ) {
 			return $gateways;
 		}
 
@@ -511,7 +515,11 @@ class CPG_Checkout {
 					$visibility = CPG_Rules::gateway_visibility_for_products( $gateway_id, $product_ids );
 					if ( false === $visibility ) {
 						unset( $gateways[ $gateway_id ] );
+						continue;
 					}
+				}
+				if ( $check_coupon && ! CPG_Coupons::gateway_allowed( $gateway_id ) ) {
+					unset( $gateways[ $gateway_id ] );
 				}
 			}
 			return $gateways;

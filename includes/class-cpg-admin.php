@@ -298,7 +298,7 @@ class CPG_Admin {
 		$rules = CPG_Rules::get_global_rules();
 		$types = CPG_Rules::get_types( false );
 
-		echo '<p class="description">' . esc_html__( 'قوانین کلی روی همه محصولات اعمال می‌شوند مگر اینکه با دسته/محصول شامل یا مستثنی محدود شده باشند. اگر محصولی برای همان درگاه قانون اختصاصی داشته باشد، قانون محصول اولویت دارد. اگر یک درگاه در چند قانون فعال آمده باشد، قانونی که بالاتر است اعمال می‌شود. درگاه‌ها و محصولاتی که در هیچ قانونی نیستند با قیمت عادی محاسبه می‌شوند.', 'custom-price-per-gateway' ) . '</p>';
+		echo '<p class="description">' . esc_html__( 'قوانین کلی روی همه محصولات اعمال می‌شوند مگر اینکه با دسته/محصول شامل یا مستثنی محدود شده باشند، یا حالت «فقط انتخاب دستی در محصول» برایشان فعال باشد. اگر محصولی برای همان درگاه قانون اختصاصی داشته باشد، قانون محصول اولویت دارد. اگر یک درگاه در چند قانون فعال آمده باشد، قانونی که بالاتر است اعمال می‌شود. درگاه‌ها و محصولاتی که در هیچ قانونی نیستند با قیمت عادی محاسبه می‌شوند.', 'custom-price-per-gateway' ) . '</p>';
 
 		$this->render_overlap_warning( $rules );
 
@@ -368,6 +368,16 @@ class CPG_Admin {
 	 */
 	private function scope_label( array $rule ) {
 		$parts = array();
+
+		if ( CPG_Rules::is_manual_rule( $rule ) ) {
+			$parts[] = __( 'فقط محصولات انتخاب‌شده در صفحه محصول', 'custom-price-per-gateway' );
+			if ( ! empty( $rule['restrict_visibility'] ) ) {
+				$parts[] = ! empty( $rule['allow_mixed_cart'] )
+					? __( 'نمایش درگاه: حداقل یک محصول مشمول', 'custom-price-per-gateway' )
+					: __( 'نمایش درگاه: همه محصولات سبد مشمول', 'custom-price-per-gateway' );
+			}
+			return implode( ' | ', $parts );
+		}
 
 		if ( ! empty( $rule['categories'] ) ) {
 			$names = array();
@@ -589,8 +599,10 @@ class CPG_Admin {
 			);
 		}
 
-		$types = CPG_Rules::get_types( false );
-		$modes = CPG_Rules::get_rounding_modes( true );
+		$types         = CPG_Rules::get_types( false );
+		$modes         = CPG_Rules::get_rounding_modes( true );
+		$manual_scope  = CPG_Rules::is_manual_rule( $rule );
+		$filter_style  = $manual_scope ? ' style="display:none"' : '';
 		?>
 		<h2><?php echo $rule_id ? esc_html__( 'ویرایش قانون', 'custom-price-per-gateway' ) : esc_html__( 'قانون جدید', 'custom-price-per-gateway' ); ?></h2>
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="cpg-rule-form">
@@ -636,21 +648,35 @@ class CPG_Admin {
 					<p class="description"><?php esc_html_e( 'مثال: با «رند رو به بالا» و مضرب 500000، مبلغ 1,150,000 به 1,500,000 تبدیل می‌شود. رند روی قیمت هر واحد محصول اعمال می‌شود.', 'custom-price-per-gateway' ); ?></p></td>
 				</tr>
 				<tr>
+					<th scope="row"><?php esc_html_e( 'محدوده اعمال', 'custom-price-per-gateway' ); ?></th>
+					<td>
+						<label style="display:block;margin-bottom:6px">
+							<input type="radio" name="rule[apply_mode]" value="filter" class="cpg-apply-mode" <?php checked( ! CPG_Rules::is_manual_rule( $rule ) ); ?> />
+							<?php esc_html_e( 'طبق فیلتر دسته و محصول', 'custom-price-per-gateway' ); ?>
+						</label>
+						<label style="display:block">
+							<input type="radio" name="rule[apply_mode]" value="manual" class="cpg-apply-mode" <?php checked( CPG_Rules::is_manual_rule( $rule ) ); ?> />
+							<?php esc_html_e( 'فقط انتخاب دستی در صفحه محصول', 'custom-price-per-gateway' ); ?>
+						</label>
+						<p class="description"><?php esc_html_e( 'در حالت دستی، قانون فعال است اما به‌صورت پیش‌فرض روی هیچ محصولی اعمال نمی‌شود. ادمین باید در تب «قیمت بر اساس درگاه» همان محصول، این قانون را انتخاب کند.', 'custom-price-per-gateway' ); ?></p>
+					</td>
+				</tr>
+				<tr class="cpg-scope-filter-fields"<?php echo $filter_style; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
 					<th scope="row"><label for="cpg-rule-cats"><?php esc_html_e( 'دسته‌های شامل', 'custom-price-per-gateway' ); ?></label></th>
 					<td><?php echo $this->category_select( 'cpg-rule-cats', 'rule[categories][]', $rule['categories'], __( 'همه دسته‌ها', 'custom-price-per-gateway' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
 					<p class="description"><?php esc_html_e( 'خالی = محدود به دسته خاصی نباشد. زیردسته‌های دسته انتخاب‌شده هم شامل می‌شوند. اگر هم دسته و هم محصول شامل پر باشد، محصولی که در هر کدام باشد مشمول می‌شود.', 'custom-price-per-gateway' ); ?></p></td>
 				</tr>
-				<tr>
+				<tr class="cpg-scope-filter-fields"<?php echo $filter_style; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
 					<th scope="row"><label for="cpg-rule-cats-exclude"><?php esc_html_e( 'دسته‌های مستثنی', 'custom-price-per-gateway' ); ?></label></th>
 					<td><?php echo $this->category_select( 'cpg-rule-cats-exclude', 'rule[categories_exclude][]', $rule['categories_exclude'], __( 'بدون استثنا', 'custom-price-per-gateway' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
 					<p class="description"><?php esc_html_e( 'محصولات این دسته‌ها (و زیردسته‌هایشان) مشمول قانون نمی‌شوند.', 'custom-price-per-gateway' ); ?></p></td>
 				</tr>
-				<tr>
+				<tr class="cpg-scope-filter-fields"<?php echo $filter_style; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
 					<th scope="row"><label for="cpg-rule-products"><?php esc_html_e( 'محصولات شامل', 'custom-price-per-gateway' ); ?></label></th>
 					<td><?php echo $this->product_select( 'cpg-rule-products', 'rule[products][]', $rule['products'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
 					<p class="description"><?php esc_html_e( 'خالی = محدود به محصول خاصی نباشد. می‌توانید چند محصول را جستجو و انتخاب کنید.', 'custom-price-per-gateway' ); ?></p></td>
 				</tr>
-				<tr>
+				<tr class="cpg-scope-filter-fields"<?php echo $filter_style; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
 					<th scope="row"><label for="cpg-rule-products-exclude"><?php esc_html_e( 'محصولات مستثنی', 'custom-price-per-gateway' ); ?></label></th>
 					<td><?php echo $this->product_select( 'cpg-rule-products-exclude', 'rule[products_exclude][]', $rule['products_exclude'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
 					<p class="description"><?php esc_html_e( 'این محصولات حتی اگر در دستهٔ شامل باشند هم مشمول قانون نمی‌شوند.', 'custom-price-per-gateway' ); ?></p></td>
@@ -863,10 +889,13 @@ class CPG_Admin {
 			</ol>
 			<h2><?php esc_html_e( 'محدودهٔ محصولات قانون کلی', 'custom-price-per-gateway' ); ?></h2>
 			<p><?php esc_html_e( 'برای هر قانون کلی می‌توانید دسته‌ها و محصولات شامل/مستثنی تعریف کنید. خالی بودن فیلدهای شامل یعنی همه محصولات (با احتساب استثناها). در صفحه ویرایش هر محصول هم می‌توانید همان قانون را به‌صورت اجباری «شامل» یا «مستثنی» کنید؛ این تنظیم روی فیلترهای دسته/محصول قانون اولویت دارد. شورت‌کد کارت فقط وقتی محصول مشمول قانون باشد نمایش داده می‌شود.', 'custom-price-per-gateway' ); ?></p>
+			<p><?php esc_html_e( 'اگر حالت «فقط انتخاب دستی در صفحه محصول» را انتخاب کنید، قانون فعال می‌ماند ولی روی هیچ محصولی اعمال نمی‌شود تا ادمین در تب «قیمت بر اساس درگاه» همان محصول آن را انتخاب کند. این حالت برای وقتی مناسب است که قانون باید فقط روی چند محصول مشخص باشد.', 'custom-price-per-gateway' ); ?></p>
 			<p><?php esc_html_e( 'تغییر قیمت فقط در صفحه تسویه‌حساب (بعد از انتخاب درگاه) اعمال می‌شود؛ در سبد خرید قیمت عادی نمایش داده می‌شود. با عوض کردن درگاه، جدول سفارش و مبلغ کل خودکار به‌روزرسانی می‌شود.', 'custom-price-per-gateway' ); ?></p>
 			<h2><?php esc_html_e( 'نمایش مشروط درگاه', 'custom-price-per-gateway' ); ?></h2>
 			<p><?php esc_html_e( 'در تب تنظیمات، بخش «شرایط نمایش درگاه»، برای هر درگاه یک حداقل مبلغ خرید می‌توان گذاشت. مثلاً اگر ۷۰۰۰۰۰۰ وارد شود، آن درگاه فقط برای سفارش‌های حداقل هفت میلیون تومان نمایش داده می‌شود. خالی بودن فیلد یعنی درگاه مثل قبل، طبق قوانین خود ووکامرس، نمایش داده شود.', 'custom-price-per-gateway' ); ?></p>
 			<p><?php esc_html_e( 'علاوه بر آن، روی خود قانون می‌توانید نمایش درگاه را به محصولات مشمول محدود کنید. در این حالت پیش‌فرض این است که سبد ترکیبی (بعضی مشمول، بعضی نه) درگاه را نشان ندهد؛ می‌توانید اجازهٔ سبد ترکیبی را جداگانه فعال کنید. قیمت‌گذاری همیشه محصول‌به‌محصول است و برای محصولات غیرمشمول قیمت عادی می‌ماند.', 'custom-price-per-gateway' ); ?></p>
+			<h2><?php esc_html_e( 'کد تخفیف و درگاه', 'custom-price-per-gateway' ); ?></h2>
+			<p><?php esc_html_e( 'در صفحه ویرایش هر کد تخفیف، تب «درگاه پرداخت» مشخص می‌کند با وارد شدن آن کد کدام درگاه‌ها دیده شوند. پیش‌فرض «بدون محدودیت» است. می‌توان فقط چند درگاه را مجاز کرد یا چند درگاه را مخفی کرد. این تنظیم قیمت را عوض نمی‌کند؛ فقط نمایش درگاه در تسویه‌حساب را، وقتی همان کد اعمال شده باشد، محدود می‌کند.', 'custom-price-per-gateway' ); ?></p>
 		</div>
 		<?php
 	}

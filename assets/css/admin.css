@@ -45,13 +45,23 @@
 	margin-inline-start: 8px;
 }
 
+.cpg-manual-rules {
+	margin: 0;
+	padding: 0 12px 8px;
+}
+
+.cpg-manual-rules li {
+	margin: 0 0 6px;
+}
+
 .cpg-amount-unit {
 	margin-inline-start: 4px;
 	color: #50575e;
 }
 
 /* Product data tab */
-#woocommerce-product-data ul.wc-tabs li.cpg_gateway_pricing_options a::before {
+#woocommerce-product-data ul.wc-tabs li.cpg_gateway_pricing_options a::before,
+#woocommerce-coupon-data ul.wc-tabs li.cpg_gateways_options a::before {
 	content: "\f18e";
 	font-family: dashicons;
 }
@@ -59,6 +69,28 @@
 #cpg_gateway_pricing_data .cpg-panel-intro {
 	padding: 0 12px 8px;
 	margin: 0;
+}
+
+#cpg_coupon_gateway_data .cpg-field-gateways {
+	padding: 5px 20px 5px 162px;
+	margin: 9px 0;
+	overflow: hidden;
+}
+
+.rtl #cpg_coupon_gateway_data .cpg-field-gateways {
+	padding: 5px 162px 5px 20px;
+}
+
+#cpg_coupon_gateway_data .cpg-field-gateways > label {
+	float: left;
+	width: 150px;
+	padding: 0;
+	margin: 0 0 0 -150px;
+}
+
+.rtl #cpg_coupon_gateway_data .cpg-field-gateways > label {
+	float: right;
+	margin: 0 -150px 0 0;
 }
 
 #cpg_gateway_pricing_data .cpg-global-membership .form-field {

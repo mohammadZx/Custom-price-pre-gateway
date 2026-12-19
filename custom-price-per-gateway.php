@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       قیمت‌گذاری بر اساس درگاه پرداخت (Custom Price per Gateway)
  * Description:       تغییر مبلغ محصولات بر اساس درگاه پرداخت انتخاب‌شده؛ قوانین کلی و اختصاصی هر محصول (سازگار با محصولات متغیر)، رند کردن مبالغ، شورت‌کد کارت قیمت، نمایش مبلغ کل سفارش کنار عنوان درگاه و نمایش درگاه فقط از یک حداقل مبلغ خرید.
- * Version:           1.1.0
+ * Version:           1.3.0
  * Author:            mohammadZx
  * Text Domain:       custom-price-per-gateway
  * Requires at least: 5.8
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CPG_VERSION', '1.1.0' );
+define( 'CPG_VERSION', '1.3.0' );
 define( 'CPG_FILE', __FILE__ );
 define( 'CPG_PATH', plugin_dir_path( __FILE__ ) );
 define( 'CPG_URL', plugin_dir_url( __FILE__ ) );
@@ -28,6 +28,7 @@ require_once CPG_PATH . 'includes/class-cpg-checkout.php';
 require_once CPG_PATH . 'includes/class-cpg-shortcodes.php';
 require_once CPG_PATH . 'includes/class-cpg-admin.php';
 require_once CPG_PATH . 'includes/class-cpg-product-admin.php';
+require_once CPG_PATH . 'includes/class-cpg-coupons.php';
 
 /**
  * Declare compatibility with WooCommerce features.
@@ -60,6 +61,7 @@ function cpg_init() {
 
 	CPG_Checkout::instance();
 	CPG_Shortcodes::instance();
+	CPG_Coupons::instance();
 
 	if ( is_admin() ) {
 		CPG_Admin::instance();
