@@ -186,18 +186,18 @@ class CPG_Product_Admin {
 			<div class="options_group cpg-global-membership">
 				<?php if ( $manual_rules ) : ?>
 					<p class="cpg-panel-intro description">
-						<?php esc_html_e( 'این قوانین فقط وقتی روی محصول اعمال می‌شوند که همین‌جا انتخاب شوند. تا قبل از انتخاب، قانون روی این محصول قیمت، شورت‌کد یا نمایش درگاه را تغییر نمی‌دهد.', 'custom-price-per-gateway' ); ?>
+						<?php esc_html_e( 'قانون کلی را همین‌جا انتخاب کنید. درصد، مبلغ و درگاه از خود قانون خوانده می‌شود؛ اگر بعداً قانون را تغییر دهید، همه محصولاتی که آن را انتخاب کرده‌اند با همان تغییر به‌روز می‌شوند. تا قبل از انتخاب، قانون روی این محصول اعمال نمی‌شود.', 'custom-price-per-gateway' ); ?>
 					</p>
-					<ul class="cpg-manual-rules">
+					<div class="cpg-manual-rules">
 						<?php foreach ( $manual_rules as $global_rule ) : ?>
-							<li>
-								<label>
-									<input type="checkbox" name="cpg_manual_rules[]" value="<?php echo esc_attr( $global_rule['id'] ); ?>" <?php checked( in_array( (int) $global_rule['id'], $force_include, true ) ); ?> />
+							<p class="form-field cpg-manual-rule">
+								<label for="cpg_manual_rule_<?php echo esc_attr( $global_rule['id'] ); ?>">
+									<input type="checkbox" id="cpg_manual_rule_<?php echo esc_attr( $global_rule['id'] ); ?>" name="cpg_manual_rules[]" value="<?php echo esc_attr( $global_rule['id'] ); ?>" <?php checked( in_array( (int) $global_rule['id'], $force_include, true ) ); ?> />
 									<?php echo esc_html( sprintf( '#%1$d — %2$s', $global_rule['id'], $global_rule['name'] ? $global_rule['name'] : __( 'بدون نام', 'custom-price-per-gateway' ) ) ); ?>
 								</label>
-							</li>
+							</p>
 						<?php endforeach; ?>
-					</ul>
+					</div>
 				<?php endif; ?>
 				<?php if ( $filter_rules ) : ?>
 				<p class="cpg-panel-intro description">

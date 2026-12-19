@@ -43,6 +43,10 @@
 		function refreshApplyMode() {
 			var manual = $( '.cpg-rule-form input.cpg-apply-mode:checked' ).val() === 'manual';
 			$( '.cpg-rule-form .cpg-scope-filter-fields' ).toggle( ! manual );
+			$( '.cpg-rule-form .cpg-manual-products' ).toggle( manual );
+			if ( manual ) {
+				$( '.cpg-rule-form .cpg-manual-products .select2-container' ).css( 'width', '100%' );
+			}
 		}
 
 		refreshApplyMode();
@@ -68,6 +72,12 @@
 		// Rules list: confirm delete.
 		$body.on( 'click', '.cpg-delete', function ( event ) {
 			if ( ! window.confirm( strings.confirmRemove ) ) {
+				event.preventDefault();
+			}
+		} );
+
+		$body.on( 'click', '.cpg-clear-assignments', function ( event ) {
+			if ( ! window.confirm( strings.confirmClear ) ) {
 				event.preventDefault();
 			}
 		} );

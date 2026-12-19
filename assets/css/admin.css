@@ -45,13 +45,35 @@
 	margin-inline-start: 8px;
 }
 
-.cpg-manual-rules {
+.cpg-rule-form .cpg-manual-products .select2-container {
+	width: 100% !important;
+	max-width: 40em;
+}
+
+#woocommerce-product-data #cpg_gateway_pricing_data .cpg-manual-rules {
 	margin: 0;
 	padding: 0 12px 8px;
 }
 
-.cpg-manual-rules li {
-	margin: 0 0 6px;
+#woocommerce-product-data #cpg_gateway_pricing_data .cpg-manual-rule {
+	padding: 6px 12px !important;
+	margin: 0 0 6px !important;
+}
+
+#woocommerce-product-data #cpg_gateway_pricing_data .cpg-manual-rule label,
+.rtl #woocommerce-product-data #cpg_gateway_pricing_data .cpg-manual-rule label {
+	float: none !important;
+	width: auto !important;
+	max-width: none !important;
+	margin: 0 !important;
+	display: flex !important;
+	align-items: center;
+	gap: 8px;
+	line-height: 1.6;
+}
+
+#woocommerce-product-data #cpg_gateway_pricing_data .cpg-manual-rule input {
+	margin: 0 !important;
 }
 
 .cpg-amount-unit {

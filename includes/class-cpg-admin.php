@@ -141,6 +141,7 @@ class CPG_Admin {
 			'currency'      => html_entity_decode( get_woocommerce_currency_symbol() ),
 			'percent'       => '٪',
 			'confirmRemove' => __( 'این قانون حذف شود؟', 'custom-price-per-gateway' ),
+			'confirmClear'  => __( 'این قانون از همه محصولاتی که آن را انتخاب کرده‌اند برداشته شود؟ خود قانون حذف نمی‌شود.', 'custom-price-per-gateway' ),
 			'chooseLogo'    => __( 'انتخاب لوگوی درگاه', 'custom-price-per-gateway' ),
 			'useLogo'       => __( 'استفاده از این تصویر', 'custom-price-per-gateway' ),
 		);
@@ -228,9 +229,20 @@ class CPG_Admin {
 			'moved'    => array( 'success', __( 'ترتیب قوانین به‌روزرسانی شد.', 'custom-price-per-gateway' ) ),
 			'settings' => array( 'success', __( 'تنظیمات ذخیره شد.', 'custom-price-per-gateway' ) ),
 			'notfound' => array( 'error', __( 'قانون پیدا نشد.', 'custom-price-per-gateway' ) ),
+			'cleared'  => array( 'success', __( 'انتخاب این قانون از محصولات برداشته شد.', 'custom-price-per-gateway' ) ),
 		);
 		if ( isset( $messages[ $code ] ) ) {
-			printf( '<div class="notice notice-%1$s is-dismissible"><p>%2$s</p></div>', esc_attr( $messages[ $code ][0] ), esc_html( $messages[ $code ][1] ) );
+			$message = $messages[ $code ][1];
+			if ( 'cleared' === $code ) {
+				// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+				$count   = isset( $_GET['cpg_count'] ) ? absint( $_GET['cpg_count'] ) : 0;
+				$message = sprintf(
+					/* translators: %d: number of products */
+					_n( 'این قانون از %d محصول برداشته شد. خود قانون باقی است.', 'این قانون از %d محصول برداشته شد. خود قانون باقی است.', $count, 'custom-price-per-gateway' ),
+					$count
+				);
+			}
+			printf( '<div class="notice notice-%1$s is-dismissible"><p>%2$s</p></div>', esc_attr( $messages[ $code ][0] ), esc_html( $message ) );
 		}
 
 		if ( $this->is_block_checkout() ) {
@@ -696,6 +708,32 @@ class CPG_Admin {
 					<th scope="row"><?php esc_html_e( 'وضعیت', 'custom-price-per-gateway' ); ?></th>
 					<td><label><input type="checkbox" name="rule[enabled]" value="1" <?php checked( $rule['enabled'] ); ?> /> <?php esc_html_e( 'قانون فعال باشد', 'custom-price-per-gateway' ); ?></label></td>
 				</tr>
+				<tr class="cpg-manual-products"<?php echo $manual_scope ? '' : ' style="display:none"'; ?>>
+					<th scope="row"><label for="cpg-rule-assigned-products"><?php esc_html_e( 'محصولات این قانون', 'custom-price-per-gateway' ); ?></label></th>
+					<td>
+						<input type="hidden" name="rule[manual_products_present]" value="1" />
+						<?php
+						$assigned_products = $rule_id ? CPG_Rules::product_ids_forcing_rule( $rule_id ) : array();
+						echo $this->product_select( 'cpg-rule-assigned-products', 'rule[manual_products][]', $assigned_products ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+						?>
+						<p class="description">
+							<?php
+							echo esc_html(
+								sprintf(
+									/* translators: %d: number of products */
+									_n( 'الان %d محصول این قانون را دارد. جستجو کنید و محصول اضافه یا حذف کنید، سپس قانون را ذخیره کنید. درصد و مبلغ از همین قانون خوانده می‌شود.', 'الان %d محصول این قانون را دارد. جستجو کنید و محصول اضافه یا حذف کنید، سپس قانون را ذخیره کنید. درصد و مبلغ از همین قانون خوانده می‌شود.', count( $assigned_products ), 'custom-price-per-gateway' ),
+									count( $assigned_products )
+								)
+							);
+							?>
+						</p>
+						<?php if ( $rule_id ) : ?>
+						<p>
+							<a class="button cpg-clear-assignments" href="<?php echo esc_url( $this->action_url( 'clear', $rule_id ) ); ?>"><?php esc_html_e( 'برداشتن از همه محصولات', 'custom-price-per-gateway' ); ?></a>
+						</p>
+						<?php endif; ?>
+					</td>
+				</tr>
 				<?php if ( $rule_id ) : ?>
 				<tr>
 					<th scope="row"><?php esc_html_e( 'شورت‌کد', 'custom-price-per-gateway' ); ?></th>
@@ -957,6 +995,10 @@ class CPG_Admin {
 		}
 
 		CPG_Rules::save_global_rules( $rules );
+		if ( CPG_Rules::is_manual_rule( $rule ) ) {
+			$assigned = isset( $raw['manual_products'] ) ? CPG_Rules::sanitize_id_list( $raw['manual_products'] ) : array();
+			CPG_Rules::sync_product_assignments( $rule['id'], $assigned );
+		}
 		$this->redirect(
 			array(
 				'action'  => 'edit',
@@ -1008,6 +1050,17 @@ class CPG_Admin {
 					$rules[ $position ] = $tmp;
 				}
 				$msg = 'moved';
+				break;
+			case 'clear':
+				$cleared = CPG_Rules::clear_product_assignments( $rule_id );
+				$this->redirect(
+					array(
+						'action'    => 'edit',
+						'rule'      => $rule_id,
+						'cpg_msg'   => 'cleared',
+						'cpg_count' => $cleared,
+					)
+				);
 				break;
 		}
 

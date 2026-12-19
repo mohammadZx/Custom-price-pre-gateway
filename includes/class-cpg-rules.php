@@ -427,6 +427,99 @@ class CPG_Rules {
 	}
 
 	/**
+	 * Products that have this global rule selected on the product screen.
+	 *
+	 * @param int $rule_id Global rule id.
+	 * @return int[]
+	 */
+	public static function product_ids_forcing_rule( $rule_id ) {
+		$rule_id = (int) $rule_id;
+		if ( ! $rule_id ) {
+			return array();
+		}
+
+		$product_ids = get_posts(
+			array(
+				'post_type'              => 'product',
+				'post_status'            => 'any',
+				'posts_per_page'         => -1,
+				'fields'                 => 'ids',
+				'meta_key'               => self::META_FORCE_INCLUDE_RULES, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+				'no_found_rows'          => true,
+				'update_post_meta_cache' => false,
+				'update_post_term_cache' => false,
+			)
+		);
+
+		$matched = array();
+		foreach ( $product_ids as $product_id ) {
+			if ( in_array( $rule_id, self::force_include_rules_for( $product_id ), true ) ) {
+				$matched[] = (int) $product_id;
+			}
+		}
+		return $matched;
+	}
+
+	/**
+	 * Remove a global rule from every product that selected it.
+	 *
+	 * @param int $rule_id Global rule id.
+	 * @return int Number of products updated.
+	 */
+	public static function clear_product_assignments( $rule_id ) {
+		return self::sync_product_assignments( $rule_id, array() );
+	}
+
+	/**
+	 * Make the given products the exact set that has this rule selected.
+	 *
+	 * @param int   $rule_id     Global rule id.
+	 * @param int[] $product_ids Parent product ids.
+	 * @return int Number of products whose selection changed.
+	 */
+	public static function sync_product_assignments( $rule_id, array $product_ids ) {
+		$rule_id = (int) $rule_id;
+		if ( ! $rule_id ) {
+			return 0;
+		}
+
+		$desired = array();
+		foreach ( self::sanitize_id_list( $product_ids ) as $product_id ) {
+			$product = wc_get_product( $product_id );
+			$desired[] = $product instanceof WC_Product ? self::get_owner_id( $product ) : $product_id;
+		}
+		$desired = array_values( array_unique( array_filter( $desired ) ) );
+		$current = self::product_ids_forcing_rule( $rule_id );
+		$changed = 0;
+
+		foreach ( array_diff( $current, $desired ) as $product_id ) {
+			$ids = array_values( array_diff( self::force_include_rules_for( $product_id ), array( $rule_id ) ) );
+			if ( $ids ) {
+				update_post_meta( $product_id, self::META_FORCE_INCLUDE_RULES, $ids );
+			} else {
+				delete_post_meta( $product_id, self::META_FORCE_INCLUDE_RULES );
+			}
+			++$changed;
+		}
+
+		foreach ( array_diff( $desired, $current ) as $product_id ) {
+			$ids   = self::force_include_rules_for( $product_id );
+			$ids[] = $rule_id;
+			update_post_meta( $product_id, self::META_FORCE_INCLUDE_RULES, array_values( array_unique( $ids ) ) );
+
+			$excluded = array_values( array_diff( self::force_exclude_rules_for( $product_id ), array( $rule_id ) ) );
+			if ( $excluded ) {
+				update_post_meta( $product_id, self::META_FORCE_EXCLUDE_RULES, $excluded );
+			} else {
+				delete_post_meta( $product_id, self::META_FORCE_EXCLUDE_RULES );
+			}
+			++$changed;
+		}
+
+		return $changed;
+	}
+
+	/**
 	 * Category ids of a product including ancestors.
 	 *
 	 * @param int $product_id Parent product id.
