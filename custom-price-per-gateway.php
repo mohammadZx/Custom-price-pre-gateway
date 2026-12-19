@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       قیمت‌گذاری بر اساس درگاه پرداخت (Custom Price per Gateway)
  * Description:       تغییر مبلغ محصولات بر اساس درگاه پرداخت انتخاب‌شده؛ قوانین کلی و اختصاصی هر محصول (سازگار با محصولات متغیر)، رند کردن مبالغ، شورت‌کد کارت قیمت، نمایش مبلغ کل سفارش کنار عنوان درگاه و نمایش درگاه فقط از یک حداقل مبلغ خرید.
- * Version:           1.3.2
+ * Version:           1.3.4
  * Author:            mohammadZx
  * Text Domain:       custom-price-per-gateway
  * Requires at least: 5.8
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CPG_VERSION', '1.3.2' );
+define( 'CPG_VERSION', '1.3.4' );
 define( 'CPG_FILE', __FILE__ );
 define( 'CPG_PATH', plugin_dir_path( __FILE__ ) );
 define( 'CPG_URL', plugin_dir_url( __FILE__ ) );

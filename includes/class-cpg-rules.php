@@ -433,31 +433,91 @@ class CPG_Rules {
 	 * @return int[]
 	 */
 	public static function product_ids_forcing_rule( $rule_id ) {
+		global $wpdb;
+
 		$rule_id = (int) $rule_id;
 		if ( ! $rule_id ) {
 			return array();
 		}
 
-		$product_ids = get_posts(
-			array(
-				'post_type'              => 'product',
-				'post_status'            => 'any',
-				'posts_per_page'         => -1,
-				'fields'                 => 'ids',
-				'meta_key'               => self::META_FORCE_INCLUDE_RULES, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
-				'no_found_rows'          => true,
-				'update_post_meta_cache' => false,
-				'update_post_term_cache' => false,
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT pm.post_id, pm.meta_value
+				FROM {$wpdb->postmeta} pm
+				INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id
+				WHERE pm.meta_key = %s
+					AND p.post_type = 'product'",
+				self::META_FORCE_INCLUDE_RULES
 			)
 		);
 
 		$matched = array();
-		foreach ( $product_ids as $product_id ) {
-			if ( in_array( $rule_id, self::force_include_rules_for( $product_id ), true ) ) {
-				$matched[] = (int) $product_id;
+		foreach ( $rows as $row ) {
+			$ids = maybe_unserialize( $row->meta_value );
+			$ids = self::sanitize_id_list( is_array( $ids ) ? $ids : array() );
+			if ( in_array( $rule_id, $ids, true ) ) {
+				$matched[] = (int) $row->post_id;
 			}
 		}
+
+		rsort( $matched, SORT_NUMERIC );
 		return $matched;
+	}
+
+	/**
+	 * Assign a global rule to one product.
+	 *
+	 * @param int $rule_id    Global rule id.
+	 * @param int $product_id Product or variation id.
+	 * @return bool
+	 */
+	public static function assign_rule_to_product( $rule_id, $product_id ) {
+		$rule_id = (int) $rule_id;
+		$product = wc_get_product( $product_id );
+		if ( ! $rule_id || ! $product instanceof WC_Product ) {
+			return false;
+		}
+
+		$product_id = self::get_owner_id( $product );
+		$ids        = self::force_include_rules_for( $product_id );
+		if ( ! in_array( $rule_id, $ids, true ) ) {
+			$ids[] = $rule_id;
+			update_post_meta( $product_id, self::META_FORCE_INCLUDE_RULES, array_values( array_unique( $ids ) ) );
+		}
+
+		$excluded = array_values( array_diff( self::force_exclude_rules_for( $product_id ), array( $rule_id ) ) );
+		if ( $excluded ) {
+			update_post_meta( $product_id, self::META_FORCE_EXCLUDE_RULES, $excluded );
+		} else {
+			delete_post_meta( $product_id, self::META_FORCE_EXCLUDE_RULES );
+		}
+
+		return true;
+	}
+
+	/**
+	 * Remove a global rule from one product.
+	 *
+	 * @param int $rule_id    Global rule id.
+	 * @param int $product_id Product or variation id.
+	 * @return bool
+	 */
+	public static function unassign_rule_from_product( $rule_id, $product_id ) {
+		$rule_id = (int) $rule_id;
+		$product = wc_get_product( $product_id );
+		if ( ! $rule_id || ! $product instanceof WC_Product ) {
+			return false;
+		}
+
+		$product_id = self::get_owner_id( $product );
+		$ids        = array_values( array_diff( self::force_include_rules_for( $product_id ), array( $rule_id ) ) );
+		if ( $ids ) {
+			update_post_meta( $product_id, self::META_FORCE_INCLUDE_RULES, $ids );
+		} else {
+			delete_post_meta( $product_id, self::META_FORCE_INCLUDE_RULES );
+		}
+
+		return true;
 	}
 
 	/**

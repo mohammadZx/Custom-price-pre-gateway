@@ -42,6 +42,7 @@ class CPG_Admin {
 		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue' ) );
 		add_action( 'admin_post_cpg_save_rule', array( $this, 'handle_save_rule' ) );
 		add_action( 'admin_post_cpg_rule_action', array( $this, 'handle_rule_action' ) );
+		add_action( 'admin_post_cpg_rule_product', array( $this, 'handle_rule_product' ) );
 		add_action( 'admin_post_cpg_save_settings', array( $this, 'handle_save_settings' ) );
 	}
 
@@ -228,8 +229,12 @@ class CPG_Admin {
 			'toggled'  => array( 'success', __( 'وضعیت قانون تغییر کرد.', 'custom-price-per-gateway' ) ),
 			'moved'    => array( 'success', __( 'ترتیب قوانین به‌روزرسانی شد.', 'custom-price-per-gateway' ) ),
 			'settings' => array( 'success', __( 'تنظیمات ذخیره شد.', 'custom-price-per-gateway' ) ),
-			'notfound' => array( 'error', __( 'قانون پیدا نشد.', 'custom-price-per-gateway' ) ),
-			'cleared'  => array( 'success', __( 'انتخاب این قانون از محصولات برداشته شد.', 'custom-price-per-gateway' ) ),
+			'notfound'        => array( 'error', __( 'قانون پیدا نشد.', 'custom-price-per-gateway' ) ),
+			'cleared'         => array( 'success', __( 'انتخاب این قانون از محصولات برداشته شد.', 'custom-price-per-gateway' ) ),
+			'product_added'   => array( 'success', __( 'محصول به این قانون اضافه شد.', 'custom-price-per-gateway' ) ),
+			'product_removed' => array( 'success', __( 'محصول از این قانون برداشته شد.', 'custom-price-per-gateway' ) ),
+			'product_exists'  => array( 'info', __( 'این محصول از قبل مشمول این قانون است.', 'custom-price-per-gateway' ) ),
+			'product_missing' => array( 'error', __( 'محصول پیدا نشد.', 'custom-price-per-gateway' ) ),
 		);
 		if ( isset( $messages[ $code ] ) ) {
 			$message = $messages[ $code ][1];
@@ -471,20 +476,25 @@ class CPG_Admin {
 	}
 
 	/**
-	 * Product ajax search multi-select markup.
+	 * Product ajax search select markup.
 	 *
 	 * @param string $id       Field id.
-	 * @param string $name     Field name (with []).
+	 * @param string $name     Field name.
 	 * @param int[]  $selected Selected product ids.
+	 * @param bool   $multiple Whether multiple products can be selected.
 	 * @return string
 	 */
-	private function product_select( $id, $name, array $selected ) {
+	private function product_select( $id, $name, array $selected, $multiple = true ) {
 		$html = sprintf(
-			'<select id="%1$s" class="wc-product-search" multiple="multiple" style="width:50%%" name="%2$s" data-placeholder="%3$s" data-action="woocommerce_json_search_products" data-allow_clear="true" data-minimum_input_length="1">',
+			'<select id="%1$s" class="wc-product-search" %2$s style="width:50%%" name="%3$s" data-placeholder="%4$s" data-action="woocommerce_json_search_products" data-allow_clear="true" data-minimum_input_length="1">',
 			esc_attr( $id ),
+			$multiple ? 'multiple="multiple"' : '',
 			esc_attr( $name ),
 			esc_attr__( 'جستجوی محصولات…', 'custom-price-per-gateway' )
 		);
+		if ( ! $multiple ) {
+			$html .= '<option value=""></option>';
+		}
 		foreach ( $selected as $product_id ) {
 			$product = wc_get_product( $product_id );
 			if ( ! $product ) {
@@ -670,7 +680,7 @@ class CPG_Admin {
 							<input type="radio" name="rule[apply_mode]" value="manual" class="cpg-apply-mode" <?php checked( CPG_Rules::is_manual_rule( $rule ) ); ?> />
 							<?php esc_html_e( 'فقط انتخاب دستی در صفحه محصول', 'custom-price-per-gateway' ); ?>
 						</label>
-						<p class="description"><?php esc_html_e( 'در حالت دستی، قانون فعال است اما به‌صورت پیش‌فرض روی هیچ محصولی اعمال نمی‌شود. ادمین باید در تب «قیمت بر اساس درگاه» همان محصول، این قانون را انتخاب کند.', 'custom-price-per-gateway' ); ?></p>
+						<p class="description"><?php esc_html_e( 'در حالت دستی، قانون فعال است اما به‌صورت پیش‌فرض روی هیچ محصولی اعمال نمی‌شود. محصول را می‌توان از تب «قیمت بر اساس درگاه» همان محصول، یا از فهرست پایین همین صفحه انتخاب کرد.', 'custom-price-per-gateway' ); ?></p>
 					</td>
 				</tr>
 				<tr class="cpg-scope-filter-fields"<?php echo $filter_style; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
@@ -708,32 +718,6 @@ class CPG_Admin {
 					<th scope="row"><?php esc_html_e( 'وضعیت', 'custom-price-per-gateway' ); ?></th>
 					<td><label><input type="checkbox" name="rule[enabled]" value="1" <?php checked( $rule['enabled'] ); ?> /> <?php esc_html_e( 'قانون فعال باشد', 'custom-price-per-gateway' ); ?></label></td>
 				</tr>
-				<tr class="cpg-manual-products"<?php echo $manual_scope ? '' : ' style="display:none"'; ?>>
-					<th scope="row"><label for="cpg-rule-assigned-products"><?php esc_html_e( 'محصولات این قانون', 'custom-price-per-gateway' ); ?></label></th>
-					<td>
-						<input type="hidden" name="rule[manual_products_present]" value="1" />
-						<?php
-						$assigned_products = $rule_id ? CPG_Rules::product_ids_forcing_rule( $rule_id ) : array();
-						echo $this->product_select( 'cpg-rule-assigned-products', 'rule[manual_products][]', $assigned_products ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-						?>
-						<p class="description">
-							<?php
-							echo esc_html(
-								sprintf(
-									/* translators: %d: number of products */
-									_n( 'الان %d محصول این قانون را دارد. جستجو کنید و محصول اضافه یا حذف کنید، سپس قانون را ذخیره کنید. درصد و مبلغ از همین قانون خوانده می‌شود.', 'الان %d محصول این قانون را دارد. جستجو کنید و محصول اضافه یا حذف کنید، سپس قانون را ذخیره کنید. درصد و مبلغ از همین قانون خوانده می‌شود.', count( $assigned_products ), 'custom-price-per-gateway' ),
-									count( $assigned_products )
-								)
-							);
-							?>
-						</p>
-						<?php if ( $rule_id ) : ?>
-						<p>
-							<a class="button cpg-clear-assignments" href="<?php echo esc_url( $this->action_url( 'clear', $rule_id ) ); ?>"><?php esc_html_e( 'برداشتن از همه محصولات', 'custom-price-per-gateway' ); ?></a>
-						</p>
-						<?php endif; ?>
-					</td>
-				</tr>
 				<?php if ( $rule_id ) : ?>
 				<tr>
 					<th scope="row"><?php esc_html_e( 'شورت‌کد', 'custom-price-per-gateway' ); ?></th>
@@ -746,6 +730,196 @@ class CPG_Admin {
 			<a href="<?php echo esc_url( self::url() ); ?>"><?php esc_html_e( 'بازگشت به فهرست قوانین', 'custom-price-per-gateway' ); ?></a>
 		</form>
 		<?php
+		$this->render_manual_products_manager( $rule_id, $manual_scope );
+	}
+
+	/**
+	 * Assigned-product manager for a manual rule.
+	 *
+	 * Kept outside the rule form so search, paging, add and remove can use their own requests.
+	 *
+	 * @param int  $rule_id      Rule id (0 = unsaved).
+	 * @param bool $manual_scope Whether the rule is currently in manual mode.
+	 */
+	private function render_manual_products_manager( $rule_id, $manual_scope ) {
+		$style = $manual_scope ? '' : ' style="display:none"';
+		echo '<div class="cpg-manual-products"' . $style . '>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+		echo '<h2>' . esc_html__( 'محصولات این قانون', 'custom-price-per-gateway' ) . '</h2>';
+
+		$rule = $rule_id ? CPG_Rules::get_global_rule( $rule_id ) : null;
+		if ( ! $rule_id || ! $rule || ! CPG_Rules::is_manual_rule( $rule ) ) {
+			echo '<p class="description">' . esc_html__( 'ابتدا قانون را با حالت انتخاب دستی ذخیره کنید؛ بعد از آن می‌توانید محصول اضافه یا حذف کنید. فهرست محصولات مشمول صفحه‌بندی می‌شود و همه با هم داخل یک فیلد بارگذاری نمی‌شوند.', 'custom-price-per-gateway' ) . '</p>';
+			echo '</div>';
+			return;
+		}
+
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended
+		$search   = isset( $_GET['cpg_ps'] ) ? sanitize_text_field( wp_unslash( $_GET['cpg_ps'] ) ) : '';
+		$page     = isset( $_GET['cpg_pp'] ) ? max( 1, absint( $_GET['cpg_pp'] ) ) : 1;
+		// phpcs:enable
+		$per_page = 20;
+		$all_ids  = CPG_Rules::product_ids_forcing_rule( $rule_id );
+		$ids      = $this->filter_assigned_product_ids( $all_ids, $search );
+		$total    = count( $ids );
+		$pages    = max( 1, (int) ceil( $total / $per_page ) );
+		$page     = min( $page, $pages );
+		$slice    = array_slice( $ids, ( $page - 1 ) * $per_page, $per_page );
+
+		echo '<p class="description">';
+		echo esc_html(
+			sprintf(
+				/* translators: %d: number of products */
+				_n( 'الان %d محصول این قانون را دارد. درصد و مبلغ از خود قانون خوانده می‌شود.', 'الان %d محصول این قانون را دارد. درصد و مبلغ از خود قانون خوانده می‌شود.', count( $all_ids ), 'custom-price-per-gateway' ),
+				count( $all_ids )
+			)
+		);
+		echo '</p>';
+
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="cpg-manual-add">';
+		echo '<input type="hidden" name="action" value="cpg_rule_product" />';
+		echo '<input type="hidden" name="do" value="add" />';
+		echo '<input type="hidden" name="rule" value="' . esc_attr( $rule_id ) . '" />';
+		wp_nonce_field( 'cpg_rule_product_' . $rule_id );
+		echo $this->product_select( 'cpg-rule-add-product', 'product_id', array(), false ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+		submit_button( __( 'افزودن محصول', 'custom-price-per-gateway' ), 'secondary', 'submit', false );
+		echo '</form>';
+
+		echo '<form method="get" action="' . esc_url( admin_url( 'admin.php' ) ) . '" class="cpg-manual-search">';
+		echo '<input type="hidden" name="page" value="' . esc_attr( self::PAGE_SLUG ) . '" />';
+		echo '<input type="hidden" name="action" value="edit" />';
+		echo '<input type="hidden" name="rule" value="' . esc_attr( $rule_id ) . '" />';
+		echo '<label class="screen-reader-text" for="cpg-assigned-search">' . esc_html__( 'جستجو در محصولات مشمول', 'custom-price-per-gateway' ) . '</label>';
+		echo '<input type="search" id="cpg-assigned-search" name="cpg_ps" value="' . esc_attr( $search ) . '" placeholder="' . esc_attr__( 'جستجو در محصولات مشمول…', 'custom-price-per-gateway' ) . '" />';
+		submit_button( __( 'جستجو', 'custom-price-per-gateway' ), 'secondary', '', false );
+		if ( '' !== $search ) {
+			echo ' <a href="' . esc_url( self::url( array( 'action' => 'edit', 'rule' => $rule_id ) ) ) . '">' . esc_html__( 'پاک کردن جستجو', 'custom-price-per-gateway' ) . '</a>';
+		}
+		echo '</form>';
+
+		echo '<table class="widefat striped cpg-table cpg-assigned-table"><thead><tr>';
+		echo '<th>' . esc_html__( 'محصول', 'custom-price-per-gateway' ) . '</th>';
+		echo '<th>' . esc_html__( 'شناسه', 'custom-price-per-gateway' ) . '</th>';
+		echo '<th>' . esc_html__( 'عملیات', 'custom-price-per-gateway' ) . '</th>';
+		echo '</tr></thead><tbody>';
+
+		if ( ! $slice ) {
+			echo '<tr><td colspan="3">' . esc_html( $search ? __( 'محصول مشمولی با این جستجو پیدا نشد.', 'custom-price-per-gateway' ) : __( 'هنوز محصولی این قانون را ندارد.', 'custom-price-per-gateway' ) ) . '</td></tr>';
+		}
+
+		foreach ( $slice as $product_id ) {
+			$product = wc_get_product( $product_id );
+			$name    = $product ? $product->get_name() : sprintf( /* translators: %d: product id */ __( 'محصول #%d', 'custom-price-per-gateway' ), $product_id );
+			$edit    = get_edit_post_link( $product_id );
+			echo '<tr>';
+			echo '<td>';
+			if ( $edit ) {
+				echo '<a href="' . esc_url( $edit ) . '">' . esc_html( $name ) . '</a>';
+			} else {
+				echo esc_html( $name );
+			}
+			echo '</td>';
+			echo '<td>' . esc_html( $product_id ) . '</td>';
+			echo '<td><a href="' . esc_url( $this->product_action_url( 'remove', $rule_id, $product_id, $search, $page ) ) . '">' . esc_html__( 'برداشتن', 'custom-price-per-gateway' ) . '</a></td>';
+			echo '</tr>';
+		}
+		echo '</tbody></table>';
+
+		if ( $pages > 1 ) {
+			echo '<div class="tablenav"><div class="tablenav-pages">';
+			echo wp_kses_post(
+				paginate_links(
+					array(
+						'base'      => esc_url_raw(
+							add_query_arg(
+								array(
+									'page'   => self::PAGE_SLUG,
+									'action' => 'edit',
+									'rule'   => $rule_id,
+									'cpg_ps' => $search,
+									'cpg_pp' => '%#%',
+								),
+								admin_url( 'admin.php' )
+							)
+						),
+						'format'    => '',
+						'current'   => $page,
+						'total'     => $pages,
+						'prev_text' => '&laquo;',
+						'next_text' => '&raquo;',
+					)
+				)
+			);
+			echo '</div></div>';
+		}
+
+		echo '<p><a class="button cpg-clear-assignments" href="' . esc_url( $this->action_url( 'clear', $rule_id ) ) . '">' . esc_html__( 'برداشتن از همه محصولات', 'custom-price-per-gateway' ) . '</a></p>';
+		echo '</div>';
+	}
+
+	/**
+	 * Filter assigned product ids by name or id.
+	 *
+	 * @param int[]  $ids    Assigned product ids.
+	 * @param string $search Search text.
+	 * @return int[]
+	 */
+	private function filter_assigned_product_ids( array $ids, $search ) {
+		$search = trim( (string) $search );
+		if ( '' === $search || ! $ids ) {
+			return $ids;
+		}
+
+		$found = get_posts(
+			array(
+				'post_type'              => 'product',
+				'post_status'            => 'any',
+				'post__in'               => $ids,
+				'posts_per_page'         => -1,
+				'fields'                 => 'ids',
+				'orderby'                => 'post__in',
+				's'                      => $search,
+				'no_found_rows'          => true,
+				'update_post_meta_cache' => false,
+				'update_post_term_cache' => false,
+			)
+		);
+		$found = array_map( 'intval', $found );
+
+		if ( ctype_digit( $search ) ) {
+			$search_id = absint( $search );
+			if ( in_array( $search_id, $ids, true ) && ! in_array( $search_id, $found, true ) ) {
+				array_unshift( $found, $search_id );
+			}
+		}
+
+		return $found;
+	}
+
+	/**
+	 * Signed URL for adding or removing one assigned product.
+	 *
+	 * @param string $task       add|remove.
+	 * @param int    $rule_id    Rule id.
+	 * @param int    $product_id Product id.
+	 * @param string $search     Current search.
+	 * @param int    $page       Current page.
+	 * @return string
+	 */
+	private function product_action_url( $task, $rule_id, $product_id, $search, $page ) {
+		return wp_nonce_url(
+			add_query_arg(
+				array(
+					'action'  => 'cpg_rule_product',
+					'do'      => $task,
+					'rule'    => (int) $rule_id,
+					'product' => (int) $product_id,
+					'cpg_ps'  => $search,
+					'cpg_pp'  => (int) $page,
+				),
+				admin_url( 'admin-post.php' )
+			),
+			'cpg_rule_product_' . (int) $rule_id
+		);
 	}
 
 	/**
@@ -927,7 +1101,7 @@ class CPG_Admin {
 			</ol>
 			<h2><?php esc_html_e( 'محدودهٔ محصولات قانون کلی', 'custom-price-per-gateway' ); ?></h2>
 			<p><?php esc_html_e( 'برای هر قانون کلی می‌توانید دسته‌ها و محصولات شامل/مستثنی تعریف کنید. خالی بودن فیلدهای شامل یعنی همه محصولات (با احتساب استثناها). در صفحه ویرایش هر محصول هم می‌توانید همان قانون را به‌صورت اجباری «شامل» یا «مستثنی» کنید؛ این تنظیم روی فیلترهای دسته/محصول قانون اولویت دارد. شورت‌کد کارت فقط وقتی محصول مشمول قانون باشد نمایش داده می‌شود.', 'custom-price-per-gateway' ); ?></p>
-			<p><?php esc_html_e( 'اگر حالت «فقط انتخاب دستی در صفحه محصول» را انتخاب کنید، قانون فعال می‌ماند ولی روی هیچ محصولی اعمال نمی‌شود تا ادمین در تب «قیمت بر اساس درگاه» همان محصول آن را انتخاب کند. این حالت برای وقتی مناسب است که قانون باید فقط روی چند محصول مشخص باشد.', 'custom-price-per-gateway' ); ?></p>
+			<p><?php esc_html_e( 'اگر حالت «فقط انتخاب دستی در صفحه محصول» را انتخاب کنید، قانون فعال می‌ماند ولی روی هیچ محصولی اعمال نمی‌شود تا ادمین آن را انتخاب کند. انتخاب هم از تب «قیمت بر اساس درگاه» خود محصول ممکن است و هم از فهرست صفحه‌بندی‌شده پایین صفحه قانون. این حالت برای وقتی مناسب است که قانون باید فقط روی چند محصول مشخص باشد.', 'custom-price-per-gateway' ); ?></p>
 			<p><?php esc_html_e( 'تغییر قیمت فقط در صفحه تسویه‌حساب (بعد از انتخاب درگاه) اعمال می‌شود؛ در سبد خرید قیمت عادی نمایش داده می‌شود. با عوض کردن درگاه، جدول سفارش و مبلغ کل خودکار به‌روزرسانی می‌شود.', 'custom-price-per-gateway' ); ?></p>
 			<h2><?php esc_html_e( 'نمایش مشروط درگاه', 'custom-price-per-gateway' ); ?></h2>
 			<p><?php esc_html_e( 'در تب تنظیمات، بخش «شرایط نمایش درگاه»، برای هر درگاه یک حداقل مبلغ خرید می‌توان گذاشت. مثلاً اگر ۷۰۰۰۰۰۰ وارد شود، آن درگاه فقط برای سفارش‌های حداقل هفت میلیون تومان نمایش داده می‌شود. خالی بودن فیلد یعنی درگاه مثل قبل، طبق قوانین خود ووکامرس، نمایش داده شود.', 'custom-price-per-gateway' ); ?></p>
@@ -995,10 +1169,6 @@ class CPG_Admin {
 		}
 
 		CPG_Rules::save_global_rules( $rules );
-		if ( CPG_Rules::is_manual_rule( $rule ) ) {
-			$assigned = isset( $raw['manual_products'] ) ? CPG_Rules::sanitize_id_list( $raw['manual_products'] ) : array();
-			CPG_Rules::sync_product_assignments( $rule['id'], $assigned );
-		}
 		$this->redirect(
 			array(
 				'action'  => 'edit',
@@ -1066,6 +1236,61 @@ class CPG_Admin {
 
 		CPG_Rules::save_global_rules( $rules );
 		$this->redirect( array( 'cpg_msg' => $msg ) );
+	}
+
+	/**
+	 * Add or remove one product on a manual rule.
+	 */
+	public function handle_rule_product() {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_die( esc_html__( 'دسترسی غیرمجاز.', 'custom-price-per-gateway' ) );
+		}
+
+		$rule_id = isset( $_REQUEST['rule'] ) ? absint( $_REQUEST['rule'] ) : 0;
+		check_admin_referer( 'cpg_rule_product_' . $rule_id );
+
+		$rule = CPG_Rules::get_global_rule( $rule_id );
+		if ( ! $rule || ! CPG_Rules::is_manual_rule( $rule ) ) {
+			$this->redirect( array( 'cpg_msg' => 'notfound' ) );
+		}
+
+		$do         = isset( $_REQUEST['do'] ) ? sanitize_key( wp_unslash( $_REQUEST['do'] ) ) : '';
+		$product_id = isset( $_REQUEST['product_id'] ) ? absint( $_REQUEST['product_id'] ) : 0;
+		if ( ! $product_id && isset( $_REQUEST['product'] ) ) {
+			$product_id = absint( $_REQUEST['product'] );
+		}
+		$search = isset( $_REQUEST['cpg_ps'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['cpg_ps'] ) ) : '';
+		$page   = isset( $_REQUEST['cpg_pp'] ) ? max( 1, absint( $_REQUEST['cpg_pp'] ) ) : 1;
+
+		$redirect = array(
+			'action' => 'edit',
+			'rule'   => $rule_id,
+		);
+		if ( '' !== $search ) {
+			$redirect['cpg_ps'] = $search;
+		}
+
+		if ( ! $product_id || ! wc_get_product( $product_id ) ) {
+			$redirect['cpg_msg'] = 'product_missing';
+			$this->redirect( $redirect );
+		}
+
+		if ( 'add' === $do ) {
+			$owner_id = CPG_Rules::get_owner_id( wc_get_product( $product_id ) );
+			$already  = in_array( $rule_id, CPG_Rules::force_include_rules_for( $owner_id ), true );
+			CPG_Rules::assign_rule_to_product( $rule_id, $product_id );
+			$redirect['cpg_msg'] = $already ? 'product_exists' : 'product_added';
+			$this->redirect( $redirect );
+		}
+
+		if ( 'remove' === $do ) {
+			CPG_Rules::unassign_rule_from_product( $rule_id, $product_id );
+			$redirect['cpg_msg'] = 'product_removed';
+			$redirect['cpg_pp']  = $page;
+			$this->redirect( $redirect );
+		}
+
+		$this->redirect( $redirect );
 	}
 
 	/**

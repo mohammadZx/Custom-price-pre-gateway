@@ -73,6 +73,20 @@ class CPG_Checkout {
 	private $filtering_gateways = false;
 
 	/**
+	 * Order whose products and coupons decide gateway rules during payment.
+	 *
+	 * @var WC_Order|null
+	 */
+	private $enforcement_order = null;
+
+	/**
+	 * Whether an unpaid order is being checked or repriced.
+	 *
+	 * @var bool
+	 */
+	private $enforcing_order = false;
+
+	/**
 	 * Whether the chosen gateway is being replaced because it is below its minimum.
 	 *
 	 * @var bool
@@ -105,6 +119,12 @@ class CPG_Checkout {
 		add_action( 'woocommerce_checkout_create_order', array( $this, 'add_order_meta' ), 10, 1 );
 		add_action( 'woocommerce_admin_order_data_after_billing_address', array( $this, 'admin_order_info' ) );
 		add_action( 'wp', array( $this, 'maybe_reset_session_totals' ), 20 );
+		add_action( 'woocommerce_after_checkout_validation', array( $this, 'validate_checkout_gateway' ), 20, 2 );
+		add_action( 'woocommerce_checkout_order_processed', array( $this, 'enforce_classic_order' ), 5, 3 );
+		add_action( 'woocommerce_store_api_checkout_update_order_from_request', array( $this, 'enforce_store_api_order' ), 20, 2 );
+		add_action( 'woocommerce_before_pay_action', array( $this, 'enforce_pay_action' ), 5, 1 );
+		add_action( 'before_woocommerce_pay_form', array( $this, 'prepare_pay_form_order' ), 5, 1 );
+		add_action( 'template_redirect', array( $this, 'enforce_receipt_request' ), 5 );
 	}
 
 	/**
@@ -156,6 +176,9 @@ class CPG_Checkout {
 		$context = false;
 		if ( is_admin() && ! wp_doing_ajax() ) {
 			$context = false;
+		} elseif ( $this->is_store_api_request() ) {
+			// Store API cart and checkout still create payable orders.
+			$context = true;
 		} elseif ( defined( 'WOOCOMMERCE_CHECKOUT' ) && WOOCOMMERCE_CHECKOUT && ! $this->is_rest_request() ) {
 			// update_order_review and checkout processing (classic checkout).
 			$context = true;
@@ -178,6 +201,24 @@ class CPG_Checkout {
 	 */
 	private function is_rest_request() {
 		return defined( 'REST_REQUEST' ) && REST_REQUEST;
+	}
+
+	/**
+	 * Whether this request is a WooCommerce Store API cart or checkout call.
+	 *
+	 * @return bool
+	 */
+	private function is_store_api_request() {
+		if ( ! $this->is_rest_request() ) {
+			return false;
+		}
+		$route = '';
+		if ( isset( $GLOBALS['wp']->query_vars['rest_route'] ) ) {
+			$route = (string) $GLOBALS['wp']->query_vars['rest_route'];
+		} elseif ( isset( $_SERVER['REQUEST_URI'] ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+			$route = (string) wp_unslash( $_SERVER['REQUEST_URI'] ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		}
+		return false !== strpos( $route, '/wc/store' );
 	}
 
 	/**
@@ -263,12 +304,9 @@ class CPG_Checkout {
 	 * @return float|null Null when there is no cart/order to judge yet.
 	 */
 	private function amount_for_gateway_visibility() {
-		if ( function_exists( 'is_wc_endpoint_url' ) && is_wc_endpoint_url( 'order-pay' ) ) {
-			$order_id = absint( get_query_var( 'order-pay' ) );
-			$order    = $order_id ? wc_get_order( $order_id ) : false;
-			if ( $order instanceof WC_Order ) {
-				return (float) $order->get_total();
-			}
+		$order = $this->order_for_gateway_rules();
+		if ( $order instanceof WC_Order ) {
+			return $this->order_purchase_amount( $order );
 		}
 		if ( ! WC()->cart || WC()->cart->is_empty() ) {
 			return null;
@@ -392,20 +430,11 @@ class CPG_Checkout {
 		if ( is_admin() && ! wp_doing_ajax() ) {
 			return false;
 		}
-		if ( defined( 'WOOCOMMERCE_CHECKOUT' ) && WOOCOMMERCE_CHECKOUT ) {
-			return true;
-		}
-		$wc_ajax = $this->wc_ajax_action();
-		if ( in_array( $wc_ajax, array( 'update_order_review', 'checkout' ), true ) ) {
-			return true;
-		}
-		if ( function_exists( 'is_checkout' ) && did_action( 'wp' ) && is_checkout() ) {
-			return true;
-		}
-		if ( function_exists( 'is_wc_endpoint_url' ) && is_wc_endpoint_url( 'order-pay' ) ) {
-			return true;
-		}
-		return false;
+		// Custom checkouts, Store API and order payment all ask WooCommerce for
+		// available gateways outside the classic checkout page. The product and
+		// coupon rules have to apply there as well, otherwise a hidden gateway
+		// can still be posted.
+		return true;
 	}
 
 	/**
@@ -446,24 +475,16 @@ class CPG_Checkout {
 	 * @return int[]|null Null when there is nothing to judge yet.
 	 */
 	private function product_ids_for_gateway_visibility() {
-		if ( function_exists( 'is_wc_endpoint_url' ) && is_wc_endpoint_url( 'order-pay' ) ) {
-			$order_id = absint( get_query_var( 'order-pay' ) );
-			$order    = $order_id ? wc_get_order( $order_id ) : false;
-			if ( ! $order instanceof WC_Order ) {
-				return null;
-			}
-			$ids = array();
-			foreach ( $order->get_items() as $item ) {
-				if ( ! $item instanceof WC_Order_Item_Product ) {
-					continue;
-				}
-				$product = $item->get_product();
-				if ( $product instanceof WC_Product ) {
-					$ids[] = CPG_Rules::get_owner_id( $product );
-				}
-			}
-			return array_values( array_unique( array_filter( $ids ) ) );
+		$order = $this->order_for_gateway_rules();
+		if ( $order instanceof WC_Order ) {
+			return $this->product_ids_for_order( $order );
 		}
+
+		$request_ids = $this->request_purchase_product_ids();
+		if ( null !== $request_ids ) {
+			return $request_ids;
+		}
+
 		if ( ! WC()->cart || WC()->cart->is_empty() ) {
 			return null;
 		}
@@ -475,6 +496,71 @@ class CPG_Checkout {
 			$ids[] = CPG_Rules::get_owner_id( $item['data'] );
 		}
 		return array_values( array_unique( array_filter( $ids ) ) );
+	}
+
+	/**
+	 * Order currently deciding gateway rules, if any.
+	 *
+	 * @return WC_Order|null
+	 */
+	private function order_for_gateway_rules() {
+		if ( $this->enforcement_order instanceof WC_Order ) {
+			return $this->enforcement_order;
+		}
+		if ( function_exists( 'is_wc_endpoint_url' ) && is_wc_endpoint_url( 'order-pay' ) ) {
+			$order_id = absint( get_query_var( 'order-pay' ) );
+			$order    = $order_id ? wc_get_order( $order_id ) : false;
+			if ( $order instanceof WC_Order ) {
+				return $order;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Parent product ids on an order.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return int[]
+	 */
+	private function product_ids_for_order( $order ) {
+		$ids = array();
+		foreach ( $order->get_items() as $item ) {
+			if ( ! $item instanceof WC_Order_Item_Product ) {
+				continue;
+			}
+			$product = $item->get_product();
+			if ( $product instanceof WC_Product ) {
+				$ids[] = CPG_Rules::get_owner_id( $product );
+			}
+		}
+		return array_values( array_unique( array_filter( $ids ) ) );
+	}
+
+	/**
+	 * Product ids posted by the theme quick-checkout AJAX actions.
+	 * Those requests create the order from the posted product, not from the cart.
+	 *
+	 * @return int[]|null
+	 */
+	private function request_purchase_product_ids() {
+		if ( ! wp_doing_ajax() ) {
+			return null;
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$action = isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : '';
+		if ( ! in_array( $action, array( 'qs_calculate_totals', 'qs_process_payment' ), true ) ) {
+			return null;
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$product_id = isset( $_REQUEST['product_id'] ) ? absint( $_REQUEST['product_id'] ) : 0;
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$variation_id = isset( $_REQUEST['variation_id'] ) ? absint( $_REQUEST['variation_id'] ) : 0;
+		$product      = wc_get_product( $variation_id ? $variation_id : $product_id );
+		if ( ! $product instanceof WC_Product ) {
+			return array();
+		}
+		return array( CPG_Rules::get_owner_id( $product ) );
 	}
 
 	/**
@@ -920,6 +1006,9 @@ class CPG_Checkout {
 		$item->add_meta_data( '_cpg_rule_name', $applied['rule_name'], true );
 		$item->add_meta_data( '_cpg_base_price', $applied['base'], true );
 		$item->add_meta_data( '_cpg_gateway_price', $applied['price'], true );
+		if ( ! empty( $applied['gateway'] ) ) {
+			$item->add_meta_data( '_cpg_gateway', $applied['gateway'], true );
+		}
 	}
 
 	/**
@@ -953,5 +1042,336 @@ class CPG_Checkout {
 			$labels[] = ( '' !== $name ? $name : __( 'بدون نام', 'custom-price-per-gateway' ) ) . ' (#' . (int) $id . ')';
 		}
 		echo '<p><strong>' . esc_html__( 'قانون قیمت‌گذاری درگاه:', 'custom-price-per-gateway' ) . '</strong><br />' . esc_html( implode( '، ', $labels ) ) . '</p>';
+	}
+
+	/* --------------------------------------------------------------------
+	 * Payment-time enforcement
+	 * ------------------------------------------------------------------ */
+
+	/**
+	 * Reject a classic checkout payment method that the cart is not allowed to use.
+	 *
+	 * @param array    $data   Posted checkout data.
+	 * @param WP_Error $errors Validation errors.
+	 */
+	public function validate_checkout_gateway( $data, $errors ) {
+		if ( ! $errors instanceof WP_Error || ! WC()->cart || ! WC()->cart->needs_payment() ) {
+			return;
+		}
+		$gateway_id = isset( $data['payment_method'] ) ? (string) $data['payment_method'] : '';
+		if ( '' === $gateway_id ) {
+			return;
+		}
+		$product_ids = $this->product_ids_for_gateway_visibility();
+		$codes       = WC()->cart->get_applied_coupons();
+		if ( ! $this->gateway_allowed_for_purchase( $gateway_id, is_array( $product_ids ) ? $product_ids : array(), $this->purchase_total, is_array( $codes ) ? $codes : array() ) ) {
+			$errors->add( 'payment', $this->gateway_rejected_message() );
+		}
+	}
+
+	/**
+	 * Reprice a classic or custom-checkout order and stop payment when the gateway is not allowed.
+	 *
+	 * @param int           $order_id    Order id.
+	 * @param array         $posted_data Posted checkout data.
+	 * @param WC_Order|null $order       Order object.
+	 * @throws Exception When the chosen gateway cannot be used for this order.
+	 */
+	public function enforce_classic_order( $order_id, $posted_data = array(), $order = null ) {
+		$order = $order instanceof WC_Order ? $order : wc_get_order( $order_id );
+		if ( ! $order instanceof WC_Order ) {
+			return;
+		}
+		$gateway_id = $order->get_payment_method();
+		if ( is_array( $posted_data ) && ! empty( $posted_data['payment_method'] ) ) {
+			$gateway_id = (string) $posted_data['payment_method'];
+		}
+		$result = $this->enforce_order_before_payment( $order, $gateway_id );
+		if ( is_wp_error( $result ) ) {
+			throw new Exception( $result->get_error_message() );
+		}
+	}
+
+	/**
+	 * Reprice a Store API order before payment.
+	 *
+	 * @param WC_Order         $order   Order.
+	 * @param WP_REST_Request  $request Request.
+	 * @throws Exception When the chosen gateway cannot be used for this order.
+	 */
+	public function enforce_store_api_order( $order, $request = null ) {
+		if ( ! $order instanceof WC_Order ) {
+			return;
+		}
+		$gateway_id = $order->get_payment_method();
+		if ( $request instanceof WP_REST_Request && $request->get_param( 'payment_method' ) ) {
+			$gateway_id = (string) $request->get_param( 'payment_method' );
+		}
+		$result = $this->enforce_order_before_payment( $order, $gateway_id );
+		if ( is_wp_error( $result ) ) {
+			if ( class_exists( '\Automattic\WooCommerce\StoreApi\Exceptions\RouteException' ) ) {
+				throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException( 'cpg_gateway_not_allowed', $result->get_error_message(), 400 );
+			}
+			throw new Exception( $result->get_error_message() );
+		}
+	}
+
+	/**
+	 * Reprice an unpaid order for the gateway posted on the pay form.
+	 *
+	 * @param WC_Order $order Order.
+	 */
+	public function enforce_pay_action( $order ) {
+		if ( ! $order instanceof WC_Order ) {
+			return;
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$gateway_id = isset( $_POST['payment_method'] ) ? wc_clean( wp_unslash( $_POST['payment_method'] ) ) : $order->get_payment_method();
+		$result     = $this->enforce_order_before_payment( $order, $gateway_id );
+		if ( is_wp_error( $result ) ) {
+			wc_add_notice( $result->get_error_message(), 'error' );
+		}
+	}
+
+	/**
+	 * Keep the pay-for-order form aligned with the order's current gateway price.
+	 *
+	 * @param WC_Order $order Order.
+	 */
+	public function prepare_pay_form_order( $order ) {
+		if ( ! $order instanceof WC_Order || ! $order->needs_payment() ) {
+			return;
+		}
+		$gateway_id = $order->get_payment_method();
+		if ( '' === $gateway_id ) {
+			return;
+		}
+		if ( $this->gateway_allowed_for_purchase( $gateway_id, $this->product_ids_for_order( $order ), $this->order_purchase_amount( $order ), $order->get_coupon_codes() ) ) {
+			$this->reprice_order_for_gateway( $order, $gateway_id );
+		}
+	}
+
+	/**
+	 * Before a gateway receipt charges the order, apply the rule price or block the gateway.
+	 * Zarinpal and similar gateways read the order total on this request.
+	 */
+	public function enforce_receipt_request() {
+		if ( ! function_exists( 'is_wc_endpoint_url' ) || ! is_wc_endpoint_url( 'order-pay' ) ) {
+			return;
+		}
+		// The pay-for-order form is handled on submit. This path is the receipt that charges the order.
+		if ( isset( $_GET['pay_for_order'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			return;
+		}
+		$order_id = absint( get_query_var( 'order-pay' ) );
+		$order    = $order_id ? wc_get_order( $order_id ) : false;
+		if ( ! $order instanceof WC_Order || ! $order->needs_payment() ) {
+			return;
+		}
+		$order_key = isset( $_GET['key'] ) ? wc_clean( wp_unslash( $_GET['key'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( '' === $order_key || ! hash_equals( $order->get_order_key(), $order_key ) ) {
+			return;
+		}
+
+		$gateway_id = $order->get_payment_method();
+		$result     = $this->enforce_order_before_payment( $order, $gateway_id );
+		if ( is_wp_error( $result ) ) {
+			wc_add_notice( $result->get_error_message(), 'error' );
+			if ( '' !== $gateway_id ) {
+				remove_all_actions( 'woocommerce_receipt_' . $gateway_id );
+			}
+		}
+	}
+
+	/**
+	 * Make sure an unpaid order uses an allowed gateway and the price that gateway requires.
+	 *
+	 * @param WC_Order $order      Order.
+	 * @param string   $gateway_id Gateway id.
+	 * @return true|WP_Error
+	 */
+	public function enforce_order_before_payment( $order, $gateway_id ) {
+		if ( ! $order instanceof WC_Order || $this->enforcing_order ) {
+			return true;
+		}
+		if ( ! $order->needs_payment() ) {
+			return true;
+		}
+
+		$gateway_id = (string) $gateway_id;
+		$previous   = $this->enforcement_order;
+		$this->enforcement_order = $order;
+		$this->enforcing_order   = true;
+
+		try {
+			if ( '' === $gateway_id || ! $this->gateway_allowed_for_purchase( $gateway_id, $this->product_ids_for_order( $order ), $this->order_purchase_amount( $order ), $order->get_coupon_codes() ) ) {
+				return new WP_Error( 'cpg_gateway_not_allowed', $this->gateway_rejected_message() );
+			}
+			$this->reprice_order_for_gateway( $order, $gateway_id );
+			return true;
+		} finally {
+			$this->enforcing_order   = false;
+			$this->enforcement_order = $previous;
+		}
+	}
+
+	/**
+	 * Whether a gateway may be used for these products, amount and coupons.
+	 *
+	 * @param string     $gateway_id  Gateway id.
+	 * @param int[]      $product_ids Parent product ids.
+	 * @param float|null $amount      Purchase amount before gateway price changes.
+	 * @param string[]   $coupon_codes Coupon codes.
+	 * @return bool
+	 */
+	private function gateway_allowed_for_purchase( $gateway_id, array $product_ids, $amount, array $coupon_codes ) {
+		$gateway_id = (string) $gateway_id;
+		if ( '' === $gateway_id ) {
+			return false;
+		}
+		if ( ! $this->gateway_meets_minimum( $gateway_id, $amount ) ) {
+			return false;
+		}
+		if ( ! CPG_Coupons::gateway_allowed_for_codes( $gateway_id, $coupon_codes ) ) {
+			return false;
+		}
+		if ( ! $this->has_restricted_visibility_rules() ) {
+			return true;
+		}
+		if ( ! $product_ids ) {
+			return false;
+		}
+		return false !== CPG_Rules::gateway_visibility_for_products( $gateway_id, $product_ids );
+	}
+
+	/**
+	 * Customer-facing rejection used when a gateway is posted even though it is not allowed.
+	 *
+	 * @return string
+	 */
+	private function gateway_rejected_message() {
+		return __( 'این درگاه پرداخت برای محصولات این سفارش قابل استفاده نیست.', 'custom-price-per-gateway' );
+	}
+
+	/**
+	 * Order amount before this plugin's gateway price changes.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return float
+	 */
+	private function order_purchase_amount( $order ) {
+		$amount = 0.0;
+		foreach ( $order->get_items() as $item ) {
+			if ( ! $item instanceof WC_Order_Item_Product ) {
+				continue;
+			}
+			$product = $item->get_product();
+			$qty     = max( 1, (float) $item->get_quantity() );
+			$amount += $this->order_item_base_unit( $item, $product ) * $qty;
+		}
+		$amount += (float) $order->get_shipping_total() + (float) $order->get_shipping_tax();
+		$amount += (float) $order->get_total_fees();
+		return max( 0, $amount );
+	}
+
+	/**
+	 * Unit amount a gateway rule should be applied to for an order line.
+	 * A stored base wins. Otherwise the current line subtotal is the pre-gateway amount,
+	 * including a reservation deposit that is only part of the product price.
+	 *
+	 * @param WC_Order_Item_Product $item    Line item.
+	 * @param WC_Product|false      $product Product.
+	 * @return float
+	 */
+	private function order_item_base_unit( $item, $product ) {
+		$stored = $item->get_meta( '_cpg_base_price', true );
+		if ( '' !== $stored && null !== $stored ) {
+			return (float) $stored;
+		}
+		$qty = max( 1, (float) $item->get_quantity() );
+		return (float) $item->get_subtotal() / $qty;
+	}
+
+	/**
+	 * Set each unpaid line to the price required by the gateway, then recalculate the order.
+	 *
+	 * @param WC_Order $order      Order.
+	 * @param string   $gateway_id Gateway id.
+	 */
+	private function reprice_order_for_gateway( $order, $gateway_id ) {
+		$changed = false;
+		$names   = array();
+		$gateway_id = (string) $gateway_id;
+
+		foreach ( $order->get_items() as $item ) {
+			if ( ! $item instanceof WC_Order_Item_Product ) {
+				continue;
+			}
+			$product = $item->get_product();
+			if ( ! $product instanceof WC_Product ) {
+				continue;
+			}
+
+			$qty       = max( 1, (float) $item->get_quantity() );
+			$base_unit = $this->order_item_base_unit( $item, $product );
+			$applied   = $this->gateway_amount( $product, $gateway_id, $base_unit );
+			$new_unit  = $applied ? (float) $applied['price'] : (float) $base_unit;
+			$new_line  = (float) wc_format_decimal( $new_unit * $qty, wc_get_price_decimals() );
+
+			if ( abs( (float) $item->get_subtotal() - $new_line ) > 0.0001 ) {
+				$item->set_subtotal( $new_line );
+				$item->set_total( $new_line );
+				$changed = true;
+			}
+
+			$this->replace_item_rule_meta( $item, $applied, $base_unit, $new_unit, $gateway_id );
+			if ( $applied ) {
+				$names[ $applied['rule_id'] ] = $applied['rule_name'];
+			}
+			$item->save();
+		}
+
+		$previous_names = $order->get_meta( '_cpg_applied_rules', true );
+		if ( $names ) {
+			$order->update_meta_data( '_cpg_applied_rules', $names );
+		} elseif ( $previous_names ) {
+			$order->delete_meta_data( '_cpg_applied_rules' );
+			$changed = true;
+		}
+
+		if ( ! $changed && ! $names && ! $previous_names ) {
+			return;
+		}
+
+		if ( $order->get_coupon_codes() ) {
+			$order->recalculate_coupons();
+		}
+		$order->calculate_totals( true );
+		if ( $changed ) {
+			$order->add_order_note( __( 'مبلغ سفارش پیش از پرداخت با قانون درگاه انتخاب‌شده هم‌خوان شد.', 'custom-price-per-gateway' ) );
+		}
+		$order->save();
+	}
+
+	/**
+	 * Replace stored rule meta on a line item.
+	 *
+	 * @param WC_Order_Item_Product $item       Line item.
+	 * @param array|null            $applied    Applied rule data.
+	 * @param float                 $base_unit  Base unit amount.
+	 * @param float                 $new_unit   Unit amount after the rule.
+	 * @param string                $gateway_id Gateway id.
+	 */
+	private function replace_item_rule_meta( $item, $applied, $base_unit, $new_unit, $gateway_id ) {
+		foreach ( array( '_cpg_rule_id', '_cpg_rule_name', '_cpg_base_price', '_cpg_gateway_price', '_cpg_gateway' ) as $key ) {
+			$item->delete_meta_data( $key );
+		}
+		if ( ! $applied ) {
+			return;
+		}
+		$applied['base']    = $base_unit;
+		$applied['price']   = $new_unit;
+		$applied['gateway'] = $gateway_id;
+		$this->write_item_meta( $item, $applied );
 	}
 }

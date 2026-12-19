@@ -45,9 +45,35 @@
 	margin-inline-start: 8px;
 }
 
-.cpg-rule-form .cpg-manual-products .select2-container {
+.cpg-manual-products {
+	margin-top: 24px;
+	max-width: 960px;
+}
+
+.cpg-manual-products .select2-container {
 	width: 100% !important;
 	max-width: 40em;
+}
+
+.cpg-manual-add,
+.cpg-manual-search {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	margin: 12px 0;
+}
+
+.cpg-manual-search input[type="search"] {
+	min-width: 16em;
+}
+
+.cpg-assigned-table {
+	margin-top: 8px;
+}
+
+.cpg-manual-products .tablenav {
+	margin: 8px 0 0;
 }
 
 #woocommerce-product-data #cpg_gateway_pricing_data .cpg-manual-rules {

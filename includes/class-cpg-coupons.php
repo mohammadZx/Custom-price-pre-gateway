@@ -227,6 +227,18 @@ class CPG_Coupons {
 			return self::$restriction;
 		}
 
+		self::$restriction_key = $key;
+		self::$restriction     = self::restriction_for_codes( $codes );
+		return self::$restriction;
+	}
+
+	/**
+	 * Merged allow/deny lists for a specific set of coupon codes.
+	 *
+	 * @param string[] $codes Coupon codes.
+	 * @return array{allow: ?string[], deny: string[]}
+	 */
+	public static function restriction_for_codes( array $codes ) {
 		$allow = null;
 		$deny  = array();
 
@@ -251,12 +263,10 @@ class CPG_Coupons {
 			}
 		}
 
-		self::$restriction_key = $key;
-		self::$restriction     = array(
+		return array(
 			'allow' => $allow,
 			'deny'  => $deny,
 		);
-		return self::$restriction;
 	}
 
 	/**
@@ -277,8 +287,19 @@ class CPG_Coupons {
 	 * @return bool
 	 */
 	public static function gateway_allowed( $gateway_id ) {
+		return self::gateway_allowed_for_codes( $gateway_id, self::current_codes() );
+	}
+
+	/**
+	 * Whether a gateway may be used with the given coupon codes.
+	 *
+	 * @param string   $gateway_id Gateway id.
+	 * @param string[] $codes      Coupon codes.
+	 * @return bool
+	 */
+	public static function gateway_allowed_for_codes( $gateway_id, array $codes ) {
 		$gateway_id  = (string) $gateway_id;
-		$restriction = self::current_restriction();
+		$restriction = ( $codes === self::current_codes() ) ? self::current_restriction() : self::restriction_for_codes( $codes );
 		if ( $restriction['deny'] && in_array( $gateway_id, $restriction['deny'], true ) ) {
 			return false;
 		}
